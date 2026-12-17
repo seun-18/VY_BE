@@ -45,57 +45,114 @@ export default function AuthScreen() {
   };
 
   const handleSpotifyAuth = async () => {
-  try {
-    setLoading(true);
+    try {
+      setLoading(true);
 
-    // On web: normal same-tab redirect (no popup/new tab)
-    if (typeof window !== 'undefined') {
-      const { error } = await supabase.auth.signInWithOAuth({
+      // On web: normal same-tab redirect (no popup/new tab)
+      if (typeof window !== 'undefined') {
+        const { error } = await supabase.auth.signInWithOAuth({
+          provider: 'spotify',
+          options: {
+            scopes: 'user-read-email user-top-read user-read-recently-played user-read-currently-playing',
+            redirectTo: `${window.location.origin}/profile`,
+          },
+        });
+        if (error) throw error;
+        return;
+      }
+
+      // On iOS/Android: keep WebBrowser flow
+      const redirectUrl = Linking.createURL('spotify-callback');
+      const { data, error } = await supabase.auth.signInWithOAuth({
         provider: 'spotify',
         options: {
           scopes: 'user-read-email user-top-read user-read-recently-played user-read-currently-playing',
-          redirectTo: `${window.location.origin}/profile`,
+          redirectTo: redirectUrl,
+          skipBrowserRedirect: true,
         },
       });
       if (error) throw error;
-      return;
-    }
 
-    // On iOS/Android: keep WebBrowser flow
-    const redirectUrl = Linking.createURL('spotify-callback');
-    const { data, error } = await supabase.auth.signInWithOAuth({
-      provider: 'spotify',
-      options: {
-        scopes: 'user-read-email user-top-read user-read-recently-played user-read-currently-playing',
-        redirectTo: redirectUrl,
-        skipBrowserRedirect: true,
-      },
-    });
-    if (error) throw error;
+      const res = await WebBrowser.openAuthSessionAsync(data.url, redirectUrl);
+      if (res.type === 'success' && res.url) {
+        const hashParams = new URLSearchParams(res.url.split('#')[1]);
+        const accessToken = hashParams.get('access_token');
+        const refreshToken = hashParams.get('refresh_token');
+        const providerToken = hashParams.get('provider_token');
 
-    const res = await WebBrowser.openAuthSessionAsync(data.url, redirectUrl);
-    if (res.type === 'success' && res.url) {
-      const hashParams = new URLSearchParams(res.url.split('#')[1]);
-      const accessToken = hashParams.get('access_token');
-      const refreshToken = hashParams.get('refresh_token');
-      const providerToken = hashParams.get('provider_token');
-
-      if (accessToken && refreshToken) {
-        await supabase.auth.setSession({ access_token: accessToken, refresh_token: refreshToken });
+        if (accessToken && refreshToken) {
+          await supabase.auth.setSession({ access_token: accessToken, refresh_token: refreshToken });
+        }
+        if (providerToken) {
+          await supabase.functions.invoke('sync-spotify-vybe', {
+            body: { spotifyAccessToken: providerToken },
+          });
+        }
+        router.replace('/profile');
       }
-      if (providerToken) {
-        await supabase.functions.invoke('sync-spotify-vybe', {
-          body: { spotifyAccessToken: providerToken },
-        });
-      }
-      router.replace('/profile');
+    } catch (err: any) {
+      Alert.alert('Spotify Error', err.message);
+    } finally {
+      setLoading(false);
     }
-  } catch (err: any) {
-    Alert.alert('Spotify Error', err.message);
-  } finally {
-    setLoading(false);
-  }
-};
+  };
+
+  return (
+    <View style={styles.container}>
+      <Text style={styles.logo}>VYBE</Text>
+      <Text style={styles.subtitle}>{isSignUp ? 'Create your account' : 'Welcome back'}</Text>
+
+      {isSignUp && (
+        <TextInput
+          style={styles.input}
+          placeholder="Username (e.g. seun_v)"
+          placeholderTextColor="#71717A"
+          value={username}
+          onChangeText={setUsername}
+          autoCapitalize="none"
+        />
+      )}
+
+      <TextInput
+        style={styles.input}
+        placeholder="Email"
+        placeholderTextColor="#71717A"
+        value={email}
+        onChangeText={setEmail}
+        autoCapitalize="none"
+        keyboardType="email-address"
+      />
+
+      <TextInput
+        style={styles.input}
+        placeholder="Password"
+        placeholderTextColor="#71717A"
+        value={password}
+        onChangeText={setPassword}
+        secureTextEntry
+      />
+
+      <TouchableOpacity style={styles.primaryButton} onPress={handleEmailAuth} disabled={loading}>
+        {loading ? (
+          <ActivityIndicator color="#000" />
+        ) : (
+          <Text style={styles.primaryButtonText}>{isSignUp ? 'Sign Up' : 'Log In'}</Text>
+        )}
+      </TouchableOpacity>
+
+      <TouchableOpacity style={styles.spotifyButton} onPress={handleSpotifyAuth} disabled={loading}>
+        <Text style={styles.spotifyButtonText}>Continue with Spotify</Text>
+      </TouchableOpacity>
+
+      <TouchableOpacity onPress={() => setIsSignUp(!isSignUp)} style={{ marginTop: 20 }}>
+        <Text style={styles.toggleText}>
+          {isSignUp ? 'Already have an account? Log In' : 'New to VYBE? Create an account'}
+        </Text>
+      </TouchableOpacity>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#0D0D0F', justifyContent: 'center', padding: 24 },
   logo: { fontSize: 40, fontWeight: '900', color: '#FFFFFF', textAlign: 'center', letterSpacing: 3 },
