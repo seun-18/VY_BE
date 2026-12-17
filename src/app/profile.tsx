@@ -16,6 +16,7 @@ export default function ProfileScreen() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [spotifyConnected, setSpotifyConnected] = useState(false);
   const [displayName, setDisplayName] = useState('');
   const [username, setUsername] = useState('');
   const [bio, setBio] = useState('');
@@ -32,6 +33,12 @@ export default function ProfileScreen() {
         router.replace('/auth');
         return;
       }
+
+      const isLinked =
+        user.app_metadata?.providers?.includes('spotify') ||
+        user.identities?.some((id) => id.provider === 'spotify') ||
+        false;
+      setSpotifyConnected(isLinked);
 
       const [{ data: profile }, { data: userSignals }] = await Promise.all([
         supabase.from('profiles').select('*').eq('id', user.id).single(),
@@ -57,10 +64,9 @@ export default function ProfileScreen() {
       const { data: { session } } = await supabase.auth.getSession();
       if (!session) return;
 
-      // 1. If the user has a provider token from Spotify OAuth, call your Edge Function to sync
       if (session.provider_token) {
-        const { error } = await supabase.functions.invoke('sync-spotify', {
-          body: { provider_token: session.provider_token },
+        const { error } = await supabase.functions.invoke('sync-spotify-vybe', {
+          body: { spotifyAccessToken: session.provider_token },
         });
 
         if (error) throw error;
@@ -69,11 +75,11 @@ export default function ProfileScreen() {
         return;
       }
 
-      // 2. Otherwise, start the Spotify OAuth flow to connect their account
+      // No active provider_token — trigger Spotify OAuth to get a fresh one
       const { error } = await supabase.auth.signInWithOAuth({
         provider: 'spotify',
         options: {
-          scopes: 'user-top-read user-read-recently-played',
+          scopes: 'user-read-email user-top-read user-read-recently-played user-read-currently-playing',
           redirectTo:
             typeof window !== 'undefined'
               ? `${window.location.origin}/profile`
@@ -178,13 +184,28 @@ export default function ProfileScreen() {
         )}
       </View>
 
+      <Text
+        style={{
+          color: spotifyConnected ? '#1DB954' : '#A1A1AA',
+          fontSize: 13,
+          fontWeight: '600',
+          marginTop: 16,
+        }}
+      >
+        {spotifyConnected ? '● Spotify Connected' : '○ Spotify Not Connected'}
+      </Text>
+
       <TouchableOpacity
         style={[styles.spotifyButton, syncing && { opacity: 0.7 }]}
         onPress={handleSpotifySync}
         disabled={syncing}
       >
         <Text style={styles.spotifyButtonText}>
-          {syncing ? 'Syncing Spotify...' : 'Connect / Re-sync Spotify'}
+          {syncing
+            ? 'Syncing Spotify...'
+            : spotifyConnected
+            ? 'Re-sync Spotify'
+            : 'Connect Spotify'}
         </Text>
       </TouchableOpacity>
 
@@ -221,7 +242,7 @@ const styles = StyleSheet.create({
     paddingVertical: 14,
     borderRadius: 24,
     alignItems: 'center',
-    marginTop: 16,
+    marginTop: 10,
   },
   spotifyButtonText: {
     color: '#000000',
