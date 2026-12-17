@@ -23,7 +23,27 @@ export default function ProfileScreen() {
   const [signals, setSignals] = useState<any[]>([]);
 
   useEffect(() => {
-    loadProfile();
+    const { data: { subscription } } = supabase.auth.onAuthStateChange(
+      async (event, session) => {
+        if (session) {
+          await loadProfile();
+        } else if (event === 'INITIAL_SESSION' && !session) {
+          // Don't bounce if Supabase is still processing an OAuth callback in the URL
+          const hasAuthCallback =
+            typeof window !== 'undefined' &&
+            (window.location.hash.includes('access_token') ||
+              window.location.search.includes('code='));
+
+          if (!hasAuthCallback) {
+            router.replace('/auth');
+          }
+        }
+      }
+    );
+
+    return () => {
+      subscription.unsubscribe();
+    };
   }, []);
 
   const loadProfile = async () => {
@@ -259,4 +279,4 @@ const styles = StyleSheet.create({
     marginBottom: 40,
   },
   logoutText: { color: '#EF4444', fontWeight: '700', fontSize: 15 },
-});
+}); 
