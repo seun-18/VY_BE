@@ -26,8 +26,14 @@ export default function ProfileScreen() {
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
       async (event, session) => {
         if (session) {
-          // If we just came back from Spotify OAuth with a fresh token, auto-sync!
-          if (event === 'SIGNED_IN' && session.provider_token) {
+          const isSpotifyUser =
+            session.user.app_metadata?.providers?.includes('spotify') ||
+            session.user.app_metadata?.provider === 'spotify' ||
+            session.user.identities?.some((id) => id.provider === 'spotify') ||
+            false;
+
+          // Only auto-sync if we just signed in with Spotify AND have a provider_token
+          if (event === 'SIGNED_IN' && session.provider_token && isSpotifyUser) {
             try {
               const { data, error } = await supabase.functions.invoke('sync-spotify-vybe', {
                 body: { spotifyAccessToken: session.provider_token },
@@ -94,20 +100,24 @@ export default function ProfileScreen() {
       const { data: { session } } = await supabase.auth.getSession();
       if (!session) return;
 
-      if (session.provider_token) {
+      // Only try invoking the Edge Function if Spotify is actually linked
+      if (spotifyConnected && session.provider_token) {
         const { data, error } = await supabase.functions.invoke('sync-spotify-vybe', {
           body: { spotifyAccessToken: session.provider_token },
         });
 
         console.log('Manual sync result:', { data, error });
 
-        if (error) throw error;
-        Alert.alert('Synced!', 'Your Spotify rotation has been updated.');
-        await loadProfile();
-        return;
+        if (!error) {
+          Alert.alert('Synced!', 'Your Spotify rotation has been updated.');
+          await loadProfile();
+          return;
+        }
+
+        console.warn('Spotify token rejected or expired — re-authenticating...');
       }
 
-      // No active provider_token — trigger Spotify OAuth to get a fresh one
+      // Not connected yet (e.g. Google user) or token expired — open Spotify OAuth
       const { error } = await supabase.auth.signInWithOAuth({
         provider: 'spotify',
         options: {
