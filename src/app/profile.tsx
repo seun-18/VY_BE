@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import {
   View,
   Text,
@@ -8,6 +8,8 @@ import {
   StyleSheet,
   Alert,
   ActivityIndicator,
+  Image,
+  Platform,
 } from 'react-native';
 import { router } from 'expo-router';
 import { supabase } from '../../lib/supabase';
@@ -16,11 +18,24 @@ export default function ProfileScreen() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [spotifyConnected, setSpotifyConnected] = useState(false);
+
+  const [userId, setUserId] = useState<string | null>(null);
+  const [avatarUrl, setAvatarUrl] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [username, setUsername] = useState('');
   const [bio, setBio] = useState('');
   const [signals, setSignals] = useState<any[]>([]);
+
+  // Poll state
+  const [polls, setPolls] = useState<any[]>([]);
+  const [pollVotes, setPollVotes] = useState<any[]>([]);
+  const [newPollQuestion, setNewPollQuestion] = useState('');
+  const [newPollOptions, setNewPollOptions] = useState(['', '']);
+  const [creatingPoll, setCreatingPoll] = useState(false);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
@@ -32,7 +47,6 @@ export default function ProfileScreen() {
             session.user.identities?.some((id) => id.provider === 'spotify') ||
             false;
 
-          // Only auto-sync if we just signed in with Spotify AND have a provider_token
           if (event === 'SIGNED_IN' && session.provider_token && isSpotifyUser) {
             try {
               const { data, error } = await supabase.functions.invoke('sync-spotify-vybe', {
@@ -70,27 +84,75 @@ export default function ProfileScreen() {
         return;
       }
 
+      setUserId(user.id);
+
       const isLinked =
         user.app_metadata?.providers?.includes('spotify') ||
         user.identities?.some((id) => id.provider === 'spotify') ||
         false;
       setSpotifyConnected(isLinked);
 
-      const [{ data: profile }, { data: userSignals }] = await Promise.all([
+      const [
+        { data: profile },
+        { data: userSignals },
+        { data: userPolls },
+        { data: votes },
+      ] = await Promise.all([
         supabase.from('profiles').select('*').eq('id', user.id).single(),
         supabase.from('user_vybe_signals').select('*').eq('user_id', user.id).limit(10),
+        supabase.from('polls').select('*').eq('user_id', user.id).order('created_at', { ascending: false }),
+        supabase.from('poll_votes').select('*'),
       ]);
 
       if (profile) {
         setDisplayName(profile.display_name || '');
         setUsername(profile.username || '');
         setBio(profile.bio || '');
+        setAvatarUrl(profile.avatar_url || '');
       }
       if (userSignals) setSignals(userSignals);
+      if (userPolls) setPolls(userPolls);
+      if (votes) setPollVotes(votes);
     } catch (err: any) {
       Alert.alert('Error loading profile', err.message);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleAvatarUpload = async (event: any) => {
+    try {
+      const file = event.target.files?.[0];
+      if (!file || !userId) return;
+
+      setUploadingAvatar(true);
+      const fileExt = file.name.split('.').pop();
+      const filePath = `${userId}/avatar.${fileExt}`;
+
+      const { error: uploadError } = await supabase.storage
+        .from('avatars')
+        .upload(filePath, file, { upsert: true });
+
+      if (uploadError) throw uploadError;
+
+      const { data: { publicUrl } } = supabase.storage
+        .from('avatars')
+        .getPublicUrl(filePath);
+
+      const cacheBustedUrl = `${publicUrl}?t=${Date.now()}`;
+
+      const { error: updateError } = await supabase
+        .from('profiles')
+        .update({ avatar_url: cacheBustedUrl, updated_at: new Date().toISOString() })
+        .eq('id', userId);
+
+      if (updateError) throw updateError;
+      setAvatarUrl(cacheBustedUrl);
+      Alert.alert('Updated', 'Profile picture saved!');
+    } catch (err: any) {
+      Alert.alert('Upload Failed', err.message);
+    } finally {
+      setUploadingAvatar(false);
     }
   };
 
@@ -100,7 +162,6 @@ export default function ProfileScreen() {
       const { data: { session } } = await supabase.auth.getSession();
       if (!session) return;
 
-      // Only try invoking the Edge Function if Spotify is actually linked
       if (spotifyConnected && session.provider_token) {
         const { data, error } = await supabase.functions.invoke('sync-spotify-vybe', {
           body: { spotifyAccessToken: session.provider_token },
@@ -113,23 +174,34 @@ export default function ProfileScreen() {
           await loadProfile();
           return;
         }
-
         console.warn('Spotify token rejected or expired — re-authenticating...');
       }
 
-      // Not connected yet (e.g. Google user) or token expired — open Spotify OAuth
-      const { error } = await supabase.auth.signInWithOAuth({
+      // Link Spotify to the current account so two accounts can't share the same Spotify
+      const redirectTo =
+        typeof window !== 'undefined'
+          ? `${window.location.origin}/profile`
+          : 'vybe://profile';
+
+      const { error } = await supabase.auth.linkIdentity({
         provider: 'spotify',
         options: {
           scopes: 'user-read-email user-top-read user-read-recently-played user-read-currently-playing',
-          redirectTo:
-            typeof window !== 'undefined'
-              ? `${window.location.origin}/profile`
-              : 'vybe://profile',
+          redirectTo,
         },
       });
 
-      if (error) throw error;
+      if (error) {
+        // Fallback if manual linking is disabled in Supabase Auth settings
+        const { error: oauthErr } = await supabase.auth.signInWithOAuth({
+          provider: 'spotify',
+          options: {
+            scopes: 'user-read-email user-top-read user-read-recently-played user-read-currently-playing',
+            redirectTo,
+          },
+        });
+        if (oauthErr) throw oauthErr;
+      }
     } catch (err: any) {
       console.error('Spotify sync error:', err);
       Alert.alert('Sync Failed', err.message || 'Could not sync with Spotify.');
@@ -141,25 +213,83 @@ export default function ProfileScreen() {
   const saveProfile = async () => {
     try {
       setSaving(true);
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user) return;
+      if (!userId) return;
+
+      const cleanedUsername = username.toLowerCase().trim();
 
       const { error } = await supabase
         .from('profiles')
         .update({
           display_name: displayName.trim(),
-          username: username.toLowerCase().trim(),
+          username: cleanedUsername,
           bio: bio.trim(),
           updated_at: new Date().toISOString(),
         })
-        .eq('id', user.id);
+        .eq('id', userId);
 
-      if (error) throw error;
+      if (error) {
+        if (error.code === '23505') {
+          Alert.alert('Already taken', 'That username is already in use. Please pick another.');
+          return;
+        }
+        throw error;
+      }
       Alert.alert('Saved', 'Your VYBE profile is updated!');
     } catch (err: any) {
       Alert.alert('Save Error', err.message);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleCreatePoll = async () => {
+    if (!userId) return;
+    const question = newPollQuestion.trim();
+    const validOptions = newPollOptions.map((o) => o.trim()).filter(Boolean);
+
+    if (!question || validOptions.length < 2) {
+      Alert.alert('Incomplete Poll', 'Enter a question and at least 2 options.');
+      return;
+    }
+
+    setCreatingPoll(true);
+    try {
+      const { error } = await supabase.from('polls').insert({
+        user_id: userId,
+        question,
+        options: validOptions,
+      });
+
+      if (error) throw error;
+      setNewPollQuestion('');
+      setNewPollOptions(['', '']);
+      await loadProfile();
+    } catch (err: any) {
+      Alert.alert('Poll Error', err.message);
+    } finally {
+      setCreatingPoll(false);
+    }
+  };
+
+  const handleVote = async (pollId: string, optionIndex: number) => {
+    if (!userId) return;
+    try {
+      const { error } = await supabase.from('poll_votes').insert({
+        poll_id: pollId,
+        user_id: userId,
+        option_index: optionIndex,
+      });
+
+      if (error) {
+        if (error.code === '23505') {
+          Alert.alert('Already voted', 'You already voted on this poll.');
+          return;
+        }
+        throw error;
+      }
+      await loadProfile();
+    } catch (err: any) {
+      Alert.alert('Vote Error', err.message);
     }
   };
 
@@ -180,6 +310,40 @@ export default function ProfileScreen() {
     <ScrollView style={styles.container} contentContainerStyle={{ padding: 24, paddingTop: 60 }}>
       <Text style={styles.header}>Your Profile</Text>
 
+      {/* Avatar Section */}
+      <View style={styles.avatarRow}>
+        {avatarUrl ? (
+          <Image source={{ uri: avatarUrl }} style={styles.avatar} />
+        ) : (
+          <View style={[styles.avatar, styles.avatarPlaceholder]}>
+            <Text style={styles.avatarInitial}>
+              {(displayName || username || 'V')[0].toUpperCase()}
+            </Text>
+          </View>
+        )}
+
+        {Platform.OS === 'web' && (
+          <>
+            <input
+              ref={fileInputRef as any}
+              type="file"
+              accept="image/*"
+              style={{ display: 'none' }}
+              onChange={handleAvatarUpload}
+            />
+            <TouchableOpacity
+              style={styles.uploadButton}
+              onPress={() => fileInputRef.current?.click()}
+              disabled={uploadingAvatar}
+            >
+              <Text style={styles.uploadButtonText}>
+                {uploadingAvatar ? 'Uploading...' : 'Change Photo'}
+              </Text>
+            </TouchableOpacity>
+          </>
+        )}
+      </View>
+
       <Text style={styles.label}>Display Name</Text>
       <TextInput
         style={styles.input}
@@ -189,7 +353,7 @@ export default function ProfileScreen() {
         placeholderTextColor="#71717A"
       />
 
-      <Text style={styles.label}>Username</Text>
+      <Text style={styles.label}>Username (unique)</Text>
       <TextInput
         style={styles.input}
         value={username}
@@ -213,6 +377,7 @@ export default function ProfileScreen() {
         <Text style={styles.saveButtonText}>{saving ? 'Saving...' : 'Save Profile'}</Text>
       </TouchableOpacity>
 
+      {/* Spotify Taste */}
       <Text style={styles.sectionTitle}>Your Synced Taste ({signals.length})</Text>
       <View style={styles.tagsWrap}>
         {signals.length === 0 ? (
@@ -251,6 +416,80 @@ export default function ProfileScreen() {
         </Text>
       </TouchableOpacity>
 
+      {/* Polls Section */}
+      <Text style={styles.sectionTitle}>Create a Poll</Text>
+      <View style={styles.pollCard}>
+        <TextInput
+          style={styles.input}
+          value={newPollQuestion}
+          onChangeText={setNewPollQuestion}
+          placeholder="Ask something (e.g. Best late-night vibe?)"
+          placeholderTextColor="#71717A"
+        />
+        {newPollOptions.map((opt, idx) => (
+          <TextInput
+            key={idx}
+            style={styles.input}
+            value={opt}
+            onChangeText={(text) => {
+              const updated = [...newPollOptions];
+              updated[idx] = text;
+              setNewPollOptions(updated);
+            }}
+            placeholder={`Option ${idx + 1}`}
+            placeholderTextColor="#71717A"
+          />
+        ))}
+        {newPollOptions.length < 4 && (
+          <TouchableOpacity
+            onPress={() => setNewPollOptions([...newPollOptions, ''])}
+            style={{ marginBottom: 12 }}
+          >
+            <Text style={{ color: '#1DB954', fontSize: 13, fontWeight: '600' }}>+ Add Option</Text>
+          </TouchableOpacity>
+        )}
+        <TouchableOpacity
+          style={styles.saveButton}
+          onPress={handleCreatePoll}
+          disabled={creatingPoll}
+        >
+          <Text style={styles.saveButtonText}>
+            {creatingPoll ? 'Posting...' : 'Post Poll'}
+          </Text>
+        </TouchableOpacity>
+      </View>
+
+      {polls.length > 0 && (
+        <>
+          <Text style={styles.sectionTitle}>Your Polls ({polls.length})</Text>
+          {polls.map((poll) => {
+            const votesForPoll = pollVotes.filter((v) => v.poll_id === poll.id);
+            const totalVotes = votesForPoll.length;
+            return (
+              <View key={poll.id} style={styles.pollCard}>
+                <Text style={styles.pollQuestion}>{poll.question}</Text>
+                {(poll.options as string[]).map((opt: string, idx: number) => {
+                  const optVotes = votesForPoll.filter((v) => v.option_index === idx).length;
+                  const pct = totalVotes > 0 ? Math.round((optVotes / totalVotes) * 100) : 0;
+                  return (
+                    <TouchableOpacity
+                      key={idx}
+                      style={styles.pollOptionBtn}
+                      onPress={() => handleVote(poll.id, idx)}
+                    >
+                      <Text style={styles.pollOptionText}>{opt}</Text>
+                      <Text style={styles.pollOptionPct}>
+                        {pct}% ({optVotes})
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            );
+          })}
+        </>
+      )}
+
       <TouchableOpacity style={styles.logoutButton} onPress={handleSignOut}>
         <Text style={styles.logoutText}>Log Out</Text>
       </TouchableOpacity>
@@ -261,18 +500,41 @@ export default function ProfileScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#0D0D0F' },
   header: { fontSize: 28, fontWeight: '800', color: '#FFFFFF', marginBottom: 24 },
+  avatarRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 24, gap: 16 },
+  avatar: { width: 72, height: 72, borderRadius: 36 },
+  avatarPlaceholder: {
+    backgroundColor: '#27272A',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  avatarInitial: { color: '#FFFFFF', fontSize: 28, fontWeight: '700' },
+  uploadButton: {
+    backgroundColor: '#18181B',
+    paddingVertical: 10,
+    paddingHorizontal: 16,
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: '#27272A',
+  },
+  uploadButtonText: { color: '#FFFFFF', fontSize: 13, fontWeight: '600' },
   label: { color: '#A1A1AA', fontSize: 13, marginBottom: 6, fontWeight: '600' },
   input: {
     backgroundColor: '#18181B',
     color: '#FFFFFF',
     padding: 14,
     borderRadius: 12,
-    marginBottom: 16,
+    marginBottom: 12,
     fontSize: 15,
     borderWidth: 1,
     borderColor: '#27272A',
   },
-  saveButton: { backgroundColor: '#1DB954', padding: 16, borderRadius: 30, alignItems: 'center', marginTop: 4 },
+  saveButton: {
+    backgroundColor: '#1DB954',
+    padding: 16,
+    borderRadius: 30,
+    alignItems: 'center',
+    marginTop: 4,
+  },
   saveButtonText: { color: '#000000', fontWeight: '700', fontSize: 16 },
   sectionTitle: { color: '#FFFFFF', fontSize: 18, fontWeight: '700', marginTop: 32, marginBottom: 12 },
   tagsWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
@@ -286,11 +548,26 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginTop: 10,
   },
-  spotifyButtonText: {
-    color: '#000000',
-    fontWeight: '700',
-    fontSize: 15,
+  spotifyButtonText: { color: '#000000', fontWeight: '700', fontSize: 15 },
+  pollCard: {
+    backgroundColor: '#18181B',
+    padding: 16,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: '#27272A',
+    marginBottom: 12,
   },
+  pollQuestion: { color: '#FFFFFF', fontSize: 15, fontWeight: '700', marginBottom: 10 },
+  pollOptionBtn: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    backgroundColor: '#27272A',
+    padding: 12,
+    borderRadius: 10,
+    marginBottom: 8,
+  },
+  pollOptionText: { color: '#FFFFFF', fontSize: 14, fontWeight: '500' },
+  pollOptionPct: { color: '#1DB954', fontSize: 13, fontWeight: '600' },
   logoutButton: {
     marginTop: 32,
     padding: 16,
