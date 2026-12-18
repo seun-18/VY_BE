@@ -33,12 +33,14 @@ export default function ProfileScreen() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [syncing, setSyncing] = useState(false);
-  const [uploadingAvatar, setUploadingAvatar] = useState(false);
+  const [uploadingMedia, setUploadingMedia] = useState<'avatar' | 'banner' | null>(null);
   const [spotifyConnected, setSpotifyConnected] = useState(false);
 
   const [userId, setUserId] = useState<string | null>(null);
   const [userEmail, setUserEmail] = useState('');
   const [avatarUrl, setAvatarUrl] = useState('');
+  const [bannerUrl, setBannerUrl] = useState('');
+  const [nowPlaying, setNowPlaying] = useState<{ track?: string; artist?: string } | null>(null);
   const [displayName, setDisplayName] = useState('');
   const [username, setUsername] = useState('');
   const [initialUsername, setInitialUsername] = useState('');
@@ -49,44 +51,43 @@ export default function ProfileScreen() {
   const [vibeTags, setVibeTags] = useState<string[]>([]);
   const [gameTags, setGameTags] = useState<string[]>([]);
 
-  // Settings toggles (local + persisted when columns exist)
   const [privateProfile, setPrivateProfile] = useState(false);
-  const [requireMutualRequests, setRequireMutualRequests] = useState(true);
-  const [notifyMatches, setNotifyMatches] = useState(true);
+  const [mutualConsentCalls, setMutualConsentCalls] = useState(true);
+  const [matchAlerts, setMatchAlerts] = useState(true);
 
-  // Poll creation
   const [newPollQuestion, setNewPollQuestion] = useState('');
   const [newPollOptions, setNewPollOptions] = useState(['', '']);
   const [creatingPoll, setCreatingPoll] = useState(false);
 
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const avatarInputRef = useRef<HTMLInputElement | null>(null);
+  const bannerInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
       async (event, session) => {
         if (session) {
-          const isSpotifyUser =
+          const spotifyLinked =
             session.user.app_metadata?.providers?.includes('spotify') ||
             session.user.app_metadata?.provider === 'spotify' ||
             session.user.identities?.some((id) => id.provider === 'spotify') ||
             false;
 
-          if (event === 'SIGNED_IN' && session.provider_token && isSpotifyUser) {
+          if (event === 'SIGNED_IN' && session.provider_token && spotifyLinked) {
             try {
               await supabase.functions.invoke('sync-spotify-vybe', {
                 body: { spotifyAccessToken: session.provider_token },
               });
             } catch (e) {
-              console.error('Auto-sync failed:', e);
+              console.warn('Auto-sync failed:', e);
             }
           }
           await loadProfile();
         } else if (event === 'INITIAL_SESSION' && !session) {
-          const hasAuthCallback =
+          const hasCallback =
             typeof window !== 'undefined' &&
             (window.location.hash.includes('access_token') ||
               window.location.search.includes('code='));
-          if (!hasAuthCallback) router.replace('/auth');
+          if (!hasCallback) router.replace('/auth');
         }
       }
     );
@@ -105,11 +106,11 @@ export default function ProfileScreen() {
       setUserId(user.id);
       setUserEmail(user.email || '');
 
-      const isLinked =
+      const spotifyLinked =
         user.app_metadata?.providers?.includes('spotify') ||
         user.identities?.some((id) => id.provider === 'spotify') ||
         false;
-      setSpotifyConnected(isLinked);
+      setSpotifyConnected(spotifyLinked);
 
       const [{ data: profile }, { data: userSignals }] = await Promise.all([
         supabase.from('profiles').select('*').eq('id', user.id).single(),
@@ -123,13 +124,19 @@ export default function ProfileScreen() {
         setInitialUsername(loadedUsername);
         setBio(profile.bio || '');
         setAvatarUrl(profile.avatar_url || '');
+        setBannerUrl(profile.banner_url || '');
+        setNowPlaying(
+          profile.now_playing_track
+            ? { track: profile.now_playing_track, artist: profile.now_playing_artist }
+            : null
+        );
         setInterests((profile.interests || []).map((t: string) => t.toLowerCase()));
         setVibeTags((profile.vibe_tags || []).map((t: string) => t.toLowerCase()));
         setGameTags((profile.game_tags || []).map((t: string) => t.toLowerCase()));
       }
       if (userSignals) setSignals(userSignals);
     } catch (err: any) {
-      Alert.alert('Error loading profile', err.message);
+      Alert.alert('Error loading profile', err?.message || 'Failed to load profile.');
     } finally {
       setLoading(false);
     }
@@ -144,20 +151,22 @@ export default function ProfileScreen() {
     setter(list.includes(key) ? list.filter((x) => x !== key) : [...list, key]);
   };
 
-  const handleAvatarUpload = async (event: any) => {
+  const handleMediaUpload = async (event: any, kind: 'avatar' | 'banner') => {
     try {
       const file = event.target.files?.[0];
       if (!file || !userId) return;
 
-      setUploadingAvatar(true);
+      setUploadingMedia(kind);
       const ext = file.name.split('.').pop()?.toLowerCase() || 'jpeg';
-      const path = `${userId}/avatar-${Date.now()}.${ext}`;
+      const prefix = kind === 'avatar' ? 'avatar' : 'banner';
+      const path = `${userId}/${prefix}-${Date.now()}.${ext}`;
 
       const { data: existingFiles } = await supabase.storage.from('avatars').list(userId);
       if (existingFiles?.length) {
-        await supabase.storage
-          .from('avatars')
-          .remove(existingFiles.map((f) => `${userId}/${f.name}`));
+        const stale = existingFiles
+          .filter((f) => f.name.startsWith(`${prefix}-`))
+          .map((f) => `${userId}/${f.name}`);
+        if (stale.length) await supabase.storage.from('avatars').remove(stale);
       }
 
       const { error: upErr } = await supabase.storage
@@ -166,18 +175,21 @@ export default function ProfileScreen() {
       if (upErr) throw upErr;
 
       const { data: { publicUrl } } = supabase.storage.from('avatars').getPublicUrl(path);
+      const column = kind === 'avatar' ? 'avatar_url' : 'banner_url';
+
       const { error: dbErr } = await supabase
         .from('profiles')
-        .update({ avatar_url: publicUrl, updated_at: new Date().toISOString() })
+        .update({ [column]: publicUrl, updated_at: new Date().toISOString() })
         .eq('id', userId);
       if (dbErr) throw dbErr;
 
-      setAvatarUrl(publicUrl);
-      Alert.alert('Updated', 'Profile picture saved!');
+      if (kind === 'avatar') setAvatarUrl(publicUrl);
+      else setBannerUrl(publicUrl);
+      Alert.alert('Updated', `${kind === 'avatar' ? 'Profile photo' : 'Banner'} saved.`);
     } catch (err: any) {
-      Alert.alert('Upload Failed', err.message);
+      Alert.alert('Upload Failed', err?.message || 'Could not upload image.');
     } finally {
-      setUploadingAvatar(false);
+      setUploadingMedia(null);
     }
   };
 
@@ -192,7 +204,7 @@ export default function ProfileScreen() {
           body: { spotifyAccessToken: session.provider_token },
         });
         if (!error) {
-          Alert.alert('Synced!', 'Your Spotify rotation has been updated.');
+          Alert.alert('Synced!', 'Spotify rotation and live playback updated.');
           await loadProfile();
           return;
         }
@@ -200,7 +212,6 @@ export default function ProfileScreen() {
 
       const redirectTo =
         typeof window !== 'undefined' ? `${window.location.origin}/profile` : 'vybe://profile';
-
       const { error } = await supabase.auth.linkIdentity({
         provider: 'spotify',
         options: {
@@ -219,7 +230,7 @@ export default function ProfileScreen() {
         if (oauthErr) throw oauthErr;
       }
     } catch (err: any) {
-      Alert.alert('Sync Failed', err.message || 'Could not sync with Spotify.');
+      Alert.alert('Sync Failed', err?.message || 'Could not sync Spotify.');
     } finally {
       setSyncing(false);
     }
@@ -256,9 +267,9 @@ export default function ProfileScreen() {
         setUsername(cleanUsername);
         setInitialUsername(cleanUsername);
       }
-      Alert.alert('Saved', 'Profile & matching tags updated.');
+      Alert.alert('Saved', 'Profile updated.');
     } catch (err: any) {
-      Alert.alert('Save Error', err.message);
+      Alert.alert('Save Error', err?.message || 'Could not save profile.');
     } finally {
       setSaving(false);
     }
@@ -285,15 +296,10 @@ export default function ProfileScreen() {
       setNewPollOptions(['', '']);
       Alert.alert('Posted!', 'Your poll is live on Explore.');
     } catch (err: any) {
-      Alert.alert('Poll Error', err.message);
+      Alert.alert('Poll Error', err?.message || 'Could not create poll.');
     } finally {
       setCreatingPoll(false);
     }
-  };
-
-  const handleSignOut = async () => {
-    await supabase.auth.signOut();
-    router.replace('/auth');
   };
 
   const renderChips = (
@@ -324,7 +330,7 @@ export default function ProfileScreen() {
 
   if (loading) {
     return (
-      <View style={[styles.container, styles.centered]}>
+      <View style={[styles.container, styles.center]}>
         <ActivityIndicator color="#1DB954" size="large" />
       </View>
     );
@@ -332,43 +338,70 @@ export default function ProfileScreen() {
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
-      <View style={styles.topBar}>
-        <View style={styles.avatarRow}>
+      {Platform.OS === 'web' && (
+        <>
+          <input
+            ref={avatarInputRef as any}
+            type="file"
+            accept="image/*"
+            style={{ display: 'none' }}
+            onChange={(e) => handleMediaUpload(e, 'avatar')}
+          />
+          <input
+            ref={bannerInputRef as any}
+            type="file"
+            accept="image/*"
+            style={{ display: 'none' }}
+            onChange={(e) => handleMediaUpload(e, 'banner')}
+          />
+        </>
+      )}
+
+      {/* TikTok + Snapchat style Banner & Profile Header */}
+      <View style={styles.bannerWrap}>
+        {bannerUrl ? (
+          <Image source={{ uri: bannerUrl }} style={styles.bannerImg} />
+        ) : (
+          <View style={styles.bannerFallback} />
+        )}
+        <View style={styles.bannerScrim} />
+        <TouchableOpacity
+          style={styles.bannerBtn}
+          onPress={() => bannerInputRef.current?.click()}
+          disabled={uploadingMedia === 'banner'}
+        >
+          <Text style={styles.bannerBtnText}>
+            {uploadingMedia === 'banner' ? 'Uploading...' : 'Edit Banner'}
+          </Text>
+        </TouchableOpacity>
+      </View>
+
+      <View style={styles.heroRow}>
+        <TouchableOpacity
+          onPress={() => avatarInputRef.current?.click()}
+          disabled={uploadingMedia === 'avatar'}
+        >
           {avatarUrl ? (
-            <Image source={{ uri: avatarUrl }} style={styles.avatar} />
+            <Image source={{ uri: avatarUrl }} style={styles.heroAvatar} />
           ) : (
-            <View style={[styles.avatar, styles.avatarPlaceholder]}>
+            <View style={[styles.heroAvatar, styles.avatarPlaceholder]}>
               <Text style={styles.avatarInitial}>
                 {(displayName || username || 'V')[0].toUpperCase()}
               </Text>
             </View>
           )}
-          <View>
-            <Text style={styles.header}>{displayName || 'Your Profile'}</Text>
-            <Text style={styles.handle}>@{username || 'set-username'}</Text>
-          </View>
+        </TouchableOpacity>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.heroName}>{displayName || 'VYBE Member'}</Text>
+          <Text style={styles.heroHandle}>
+            @{username || 'username'} · {vibeTags[0] || 'Chill'}
+          </Text>
+          {nowPlaying?.track ? (
+            <Text style={styles.nowPlaying}>
+              ♪ {nowPlaying.track} — {nowPlaying.artist || 'Spotify'}
+            </Text>
+          ) : null}
         </View>
-
-        {Platform.OS === 'web' && (
-          <>
-            <input
-              ref={fileInputRef as any}
-              type="file"
-              accept="image/*"
-              style={{ display: 'none' }}
-              onChange={handleAvatarUpload}
-            />
-            <TouchableOpacity
-              style={styles.uploadBtn}
-              onPress={() => fileInputRef.current?.click()}
-              disabled={uploadingAvatar}
-            >
-              <Text style={styles.uploadBtnText}>
-                {uploadingAvatar ? '...' : 'Photo'}
-              </Text>
-            </TouchableOpacity>
-          </>
-        )}
       </View>
 
       <View style={styles.segmentRow}>
@@ -429,7 +462,7 @@ export default function ProfileScreen() {
             <Text style={styles.saveBtnText}>{saving ? 'Saving...' : 'Save Profile'}</Text>
           </TouchableOpacity>
 
-          <Text style={styles.sectionTitle}>Synced Taste ({signals.length})</Text>
+          <Text style={styles.sectionTitle}>Synced Spotify Taste ({signals.length})</Text>
           <View style={styles.tagsWrap}>
             {signals.length === 0 ? (
               <Text style={styles.emptyText}>No Spotify artists synced yet.</Text>
@@ -442,7 +475,7 @@ export default function ProfileScreen() {
             )}
           </View>
 
-          <Text style={styles.sectionTitle}>Create a Poll</Text>
+          <Text style={styles.sectionTitle}>Create a Poll (Explore)</Text>
           <View style={styles.card}>
             <TextInput
               style={styles.input}
@@ -451,17 +484,17 @@ export default function ProfileScreen() {
               placeholder="Ask something for Explore..."
               placeholderTextColor="#71717A"
             />
-            {newPollOptions.map((opt, i) => (
+            {newPollOptions.map((opt, idx) => (
               <TextInput
-                key={i}
+                key={idx}
                 style={styles.input}
                 value={opt}
                 onChangeText={(txt) => {
                   const next = [...newPollOptions];
-                  next[i] = txt;
+                  next[idx] = txt;
                   setNewPollOptions(next);
                 }}
-                placeholder={`Option ${i + 1}`}
+                placeholder={`Option ${idx + 1}`}
                 placeholderTextColor="#71717A"
               />
             ))}
@@ -480,9 +513,9 @@ export default function ProfileScreen() {
         </>
       ) : (
         <>
-          <Text style={styles.sectionTitle}>Account & Connections</Text>
+          <Text style={styles.sectionTitle}>Connections</Text>
           <View style={styles.card}>
-            <Text style={styles.metaLine}>Signed in: {userEmail || 'OAuth Account'}</Text>
+            <Text style={styles.metaLine}>Account: {userEmail || 'OAuth User'}</Text>
             <Text
               style={[
                 styles.metaLine,
@@ -507,30 +540,33 @@ export default function ProfileScreen() {
             <View style={styles.settingRow}>
               <View style={{ flex: 1 }}>
                 <Text style={styles.settingTitle}>Private Profile</Text>
-                <Text style={styles.settingDesc}>Hide full bio from non-matches</Text>
+                <Text style={styles.settingDesc}>Limit bio visibility to connections</Text>
               </View>
               <Switch value={privateProfile} onValueChange={setPrivateProfile} />
             </View>
             <View style={styles.settingRow}>
               <View style={{ flex: 1 }}>
-                <Text style={styles.settingTitle}>Mutual Consent Chat & Calls</Text>
-                <Text style={styles.settingDesc}>Enforce 1-message connection requests</Text>
+                <Text style={styles.settingTitle}>Mutual Consent Calls & Chat</Text>
+                <Text style={styles.settingDesc}>1-message request before full chat/calls</Text>
               </View>
-              <Switch
-                value={requireMutualRequests}
-                onValueChange={setRequireMutualRequests}
-              />
+              <Switch value={mutualConsentCalls} onValueChange={setMutualConsentCalls} />
             </View>
             <View style={styles.settingRow}>
               <View style={{ flex: 1 }}>
-                <Text style={styles.settingTitle}>Match & Poll Alerts</Text>
+                <Text style={styles.settingTitle}>Match Alerts</Text>
                 <Text style={styles.settingDesc}>Notify on high Vibe Match scores</Text>
               </View>
-              <Switch value={notifyMatches} onValueChange={setNotifyMatches} />
+              <Switch value={matchAlerts} onValueChange={setMatchAlerts} />
             </View>
           </View>
 
-          <TouchableOpacity style={styles.logoutBtn} onPress={handleSignOut}>
+          <TouchableOpacity
+            style={styles.logoutBtn}
+            onPress={async () => {
+              await supabase.auth.signOut();
+              router.replace('/auth');
+            }}
+          >
             <Text style={styles.logoutText}>Log Out</Text>
           </TouchableOpacity>
         </>
@@ -541,29 +577,46 @@ export default function ProfileScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#0D0D0F' },
-  centered: { justifyContent: 'center', alignItems: 'center' },
-  content: { padding: 24, paddingTop: 60, paddingBottom: 48 },
-  topBar: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 20,
-  },
-  avatarRow: { flexDirection: 'row', alignItems: 'center', gap: 14 },
-  avatar: { width: 64, height: 64, borderRadius: 32, backgroundColor: '#27272A' },
-  avatarPlaceholder: { justifyContent: 'center', alignItems: 'center' },
-  avatarInitial: { color: '#FFFFFF', fontSize: 24, fontWeight: '800' },
-  header: { color: '#FFFFFF', fontSize: 22, fontWeight: '800' },
-  handle: { color: '#71717A', fontSize: 13 },
-  uploadBtn: {
+  center: { justifyContent: 'center', alignItems: 'center' },
+  content: { padding: 20, paddingTop: 52, paddingBottom: 48 },
+  bannerWrap: {
+    height: 168,
+    borderRadius: 20,
+    overflow: 'hidden',
+    position: 'relative',
     backgroundColor: '#18181B',
     borderWidth: 1,
     borderColor: '#27272A',
-    paddingVertical: 8,
-    paddingHorizontal: 14,
-    borderRadius: 18,
   },
-  uploadBtnText: { color: '#1DB954', fontWeight: '700', fontSize: 13 },
+  bannerImg: { width: '100%', height: '100%' },
+  bannerFallback: { flex: 1, backgroundColor: '#152A20' },
+  bannerScrim: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(13,13,15,0.32)' },
+  bannerBtn: {
+    position: 'absolute',
+    right: 12,
+    bottom: 12,
+    backgroundColor: 'rgba(13,13,15,0.78)',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: '#3F3F46',
+  },
+  bannerBtnText: { color: '#FFFFFF', fontSize: 12, fontWeight: '700' },
+  heroRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 14, marginTop: -36, marginBottom: 20, paddingHorizontal: 4 },
+  heroAvatar: {
+    width: 82,
+    height: 82,
+    borderRadius: 41,
+    borderWidth: 3,
+    borderColor: '#1DB954',
+    backgroundColor: '#27272A',
+  },
+  avatarPlaceholder: { justifyContent: 'center', alignItems: 'center' },
+  avatarInitial: { color: '#FFFFFF', fontSize: 28, fontWeight: '800' },
+  heroName: { color: '#FFFFFF', fontSize: 22, fontWeight: '900' },
+  heroHandle: { color: '#A1A1AA', fontSize: 13 },
+  nowPlaying: { color: '#1DB954', fontSize: 12, fontWeight: '700', marginTop: 3 },
   segmentRow: {
     flexDirection: 'row',
     backgroundColor: '#18181B',
@@ -571,7 +624,7 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     borderWidth: 1,
     borderColor: '#27272A',
-    marginBottom: 22,
+    marginBottom: 20,
   },
   segmentBtn: { flex: 1, paddingVertical: 10, borderRadius: 10, alignItems: 'center' },
   segmentActive: { backgroundColor: '#27272A' },
@@ -600,13 +653,7 @@ const styles = StyleSheet.create({
   tagActive: { backgroundColor: '#1DB954', borderColor: '#1DB954' },
   tagText: { color: '#E4E4E7', fontSize: 13, fontWeight: '600' },
   tagTextActive: { color: '#000000', fontWeight: '800' },
-  saveBtn: {
-    backgroundColor: '#1DB954',
-    padding: 15,
-    borderRadius: 28,
-    alignItems: 'center',
-    marginTop: 6,
-  },
+  saveBtn: { backgroundColor: '#1DB954', padding: 15, borderRadius: 28, alignItems: 'center', marginTop: 4 },
   saveBtnText: { color: '#000000', fontWeight: '800', fontSize: 15 },
   sectionTitle: { color: '#FFFFFF', fontSize: 17, fontWeight: '800', marginTop: 26, marginBottom: 12 },
   emptyText: { color: '#71717A', fontSize: 14 },
