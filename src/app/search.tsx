@@ -11,7 +11,7 @@ import {
 import { router } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { supabase } from '../../lib/supabase';
-import { getBlockedUserIds } from '../lib/safety';
+import { getBlockedUserIds } from '../../lib/safety';
 
 export default function SearchScreen() {
   const [query, setQuery] = useState('');
