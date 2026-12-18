@@ -26,9 +26,19 @@ export default function ProfileScreen() {
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
       async (event, session) => {
         if (session) {
+          // If we just came back from Spotify OAuth with a fresh token, auto-sync!
+          if (event === 'SIGNED_IN' && session.provider_token) {
+            try {
+              const { data, error } = await supabase.functions.invoke('sync-spotify-vybe', {
+                body: { spotifyAccessToken: session.provider_token },
+              });
+              console.log('Auto-sync result:', { data, error });
+            } catch (e) {
+              console.error('Auto-sync failed:', e);
+            }
+          }
           await loadProfile();
         } else if (event === 'INITIAL_SESSION' && !session) {
-          // Don't bounce if Supabase is still processing an OAuth callback in the URL
           const hasAuthCallback =
             typeof window !== 'undefined' &&
             (window.location.hash.includes('access_token') ||
@@ -85,9 +95,11 @@ export default function ProfileScreen() {
       if (!session) return;
 
       if (session.provider_token) {
-        const { error } = await supabase.functions.invoke('sync-spotify-vybe', {
+        const { data, error } = await supabase.functions.invoke('sync-spotify-vybe', {
           body: { spotifyAccessToken: session.provider_token },
         });
+
+        console.log('Manual sync result:', { data, error });
 
         if (error) throw error;
         Alert.alert('Synced!', 'Your Spotify rotation has been updated.');
@@ -279,4 +291,4 @@ const styles = StyleSheet.create({
     marginBottom: 40,
   },
   logoutText: { color: '#EF4444', fontWeight: '700', fontSize: 15 },
-}); 
+});
