@@ -43,6 +43,43 @@ export default function RootLayout() {
           ),
         }}
       />
+
+        <Tabs.Screen
+  name="stories"
+  options={{
+    title: 'Stories',
+    tabBarIcon: ({ color, size }) => (
+      <Ionicons name="aperture-outline" size={size} color={color} />
+    ),
+  }}
+/>
+
+<Tabs.Screen
+  name="communities"
+  options={{
+    title: 'Rooms',
+    tabBarIcon: ({ color, size }) => (
+      <Ionicons name="people-outline" size={size} color={color} />
+    ),
+  }}
+/>
+
+<Tabs.Screen
+  name="search"
+  options={{
+    title: 'Search',
+    tabBarIcon: ({ color, size }) => <Ionicons name="search-outline" size={size} color={color} />,
+  }}
+/>
+<Tabs.Screen
+  name="ratings"
+  options={{
+    title: 'Ratings',
+    tabBarIcon: ({ color, size }) => <Ionicons name="star-outline" size={size} color={color} />,
+  }}
+/>
+<Tabs.Screen name="safety" options={{ href: null }} />
+
       <Tabs.Screen
         name="profile"
         options={{
