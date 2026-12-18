@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -6,11 +6,19 @@ import {
   TouchableOpacity,
   ScrollView,
   StyleSheet,
-  Alert,
   ActivityIndicator,
+  Animated,
 } from 'react-native';
 import { router } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
 import { supabase } from '../../lib/supabase';
+
+const STEPS = [
+  { id: 1, title: 'Who are you?', subtitle: 'Pick a handle and share a quick intro.' },
+  { id: 2, title: 'What are you into?', subtitle: 'Choose topics you love talking about.' },
+  { id: 3, title: 'What’s your energy?', subtitle: 'Show people how you usually hang out.' },
+  { id: 4, title: 'Games & spots', subtitle: 'Add what you play or follow so matches feel real.' },
+];
 
 const INTEREST_OPTIONS = [
   'Afrobeats', 'Amapiano', 'Hip-Hop', 'R&B', 'Gaming', 'Anime',
@@ -22,12 +30,16 @@ const VIBE_OPTIONS = [
 ];
 
 const GAME_OPTIONS = [
-  'Call of Duty', 'Free Fire', 'GTA V', 'Minecraft', 'eFootball', 'Valorant',
+  'Call of Duty', 'Free Fire', 'GTA V', 'Minecraft', 'eFootball', 'Valorant', 'SportyBet',
 ];
 
 export default function OnboardingScreen() {
+  const [step, setStep] = useState(1);
   const [checking, setChecking] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
   const [userId, setUserId] = useState<string | null>(null);
   const [providerToken, setProviderToken] = useState<string | null>(null);
   const [isSpotifySession, setIsSpotifySession] = useState(false);
@@ -39,25 +51,37 @@ export default function OnboardingScreen() {
   const [vibeTags, setVibeTags] = useState<string[]>([]);
   const [gameTags, setGameTags] = useState<string[]>([]);
 
+  const stepAnim = useRef(new Animated.Value(0)).current;
+  const progressAnim = useRef(new Animated.Value(0.25)).current;
+
+  const animateToStep = (nextStep: number) => {
+    setErrorMessage(null);
+    setStep(nextStep);
+    stepAnim.setValue(24);
+    Animated.parallel([
+      Animated.spring(stepAnim, { toValue: 0, friction: 8, tension: 70, useNativeDriver: true }),
+      Animated.timing(progressAnim, {
+        toValue: nextStep / STEPS.length,
+        duration: 280,
+        useNativeDriver: false,
+      }),
+    ]).start();
+  };
+
   useEffect(() => {
     let active = true;
 
-    const init = async () => {
-      const { data: { session } } = await supabase.auth.getSession();
-      if (!session?.user) {
-        router.replace('/auth');
-        return;
-      }
-
+    const hydrateFromSession = async (session: any) => {
       const user = session.user;
       if (!active) return;
+
       setUserId(user.id);
       setProviderToken(session.provider_token || null);
 
       const spotifyLinked =
         user.app_metadata?.providers?.includes('spotify') ||
         user.app_metadata?.provider === 'spotify' ||
-        user.identities?.some((id) => id.provider === 'spotify') ||
+        user.identities?.some((id: any) => id.provider === 'spotify') ||
         false;
       setIsSpotifySession(spotifyLinked);
 
@@ -72,13 +96,18 @@ export default function OnboardingScreen() {
         return;
       }
 
+      const fallbackHandle = (user.email || 'vyber')
+        .split('@')[0]
+        .toLowerCase()
+        .replace(/[^a-z0-9_]/g, '_');
+
       setDisplayName(
         profile?.display_name ||
           user.user_metadata?.full_name ||
           user.user_metadata?.name ||
           ''
       );
-      setUsername((profile?.username || '').toLowerCase().trim());
+      setUsername((profile?.username || fallbackHandle).toLowerCase().trim());
       setBio(profile?.bio || '');
       setInterests((profile?.interests || []).map((t: string) => t.toLowerCase()));
       setVibeTags((profile?.vibe_tags || []).map((t: string) => t.toLowerCase()));
@@ -86,9 +115,29 @@ export default function OnboardingScreen() {
       setChecking(false);
     };
 
-    init();
+    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
+      if (session?.user) {
+        await hydrateFromSession(session);
+      } else if (event === 'INITIAL_SESSION') {
+        const hasAuthCallback =
+          typeof window !== 'undefined' &&
+          (window.location.hash.includes('access_token') ||
+            window.location.search.includes('code=') ||
+            window.location.hash.includes('error='));
+        if (!hasAuthCallback) {
+          router.replace('/auth');
+        }
+      }
+    });
+
+    // Also resolve immediately if session is already cached
+    supabase.auth.getSession().then(({ data }) => {
+      if (data.session?.user) hydrateFromSession(data.session);
+    });
+
     return () => {
       active = false;
+      subscription.unsubscribe();
     };
   }, []);
 
@@ -101,11 +150,32 @@ export default function OnboardingScreen() {
     setter(list.includes(key) ? list.filter((x) => x !== key) : [...list, key]);
   };
 
-  const handleComplete = async () => {
-    if (!userId) return;
-    const cleanUsername = username.toLowerCase().trim().replace(/[^a-z0-9_]/g, '');
-    if (!cleanUsername) {
-      Alert.alert('Username required', 'Choose a unique username (letters, numbers, or _).');
+  const handleEnterVybe = async () => {
+    setErrorMessage(null);
+    setStatusMessage('Saving your space...');
+
+    let activeUserId = userId;
+    if (!activeUserId) {
+      const { data } = await supabase.auth.getSession();
+      activeUserId = data.session?.user?.id || null;
+    }
+
+    if (!activeUserId) {
+      setStatusMessage(null);
+      setErrorMessage('Your sign-in session expired. Please sign in again.');
+      router.replace('/auth');
+      return;
+    }
+
+    const cleanUsername = (username || `vybe_${activeUserId.slice(0, 6)}`)
+      .toLowerCase()
+      .trim()
+      .replace(/[^a-z0-9_]/g, '');
+
+    if (cleanUsername.length < 2) {
+      setStatusMessage(null);
+      setStep(1);
+      setErrorMessage('Pick a handle with at least 2 letters or numbers.');
       return;
     }
 
@@ -116,174 +186,319 @@ export default function OnboardingScreen() {
         .from('profiles')
         .select('id')
         .eq('username', cleanUsername)
-        .neq('id', userId)
+        .neq('id', activeUserId)
         .limit(1);
 
-      if (taken && taken.length > 0) {
-        Alert.alert('Username taken', 'That username is already used by another account.');
-        return;
-      }
+      const finalUsername = taken && taken.length > 0 ? `${cleanUsername}_${activeUserId.slice(0, 4)}` : cleanUsername;
 
-      const { error } = await supabase.from('profiles').upsert({
-        id: userId,
-        display_name: displayName.trim() || cleanUsername,
-        username: cleanUsername,
-        bio: bio.trim(),
-        interests,
-        vibe_tags: vibeTags,
-        game_tags: gameTags,
-        onboarding_completed: true,
-        updated_at: new Date().toISOString(),
-      });
+      const { error } = await supabase.from('profiles').upsert(
+        {
+          id: activeUserId,
+          display_name: displayName.trim() || finalUsername,
+          username: finalUsername,
+          bio: bio.trim(),
+          interests,
+          vibe_tags: vibeTags,
+          game_tags: gameTags,
+          onboarding_completed: true,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'id' }
+      );
 
       if (error) {
-        if (error.code === '23505') {
-          Alert.alert('Already taken', 'That username is already in use.');
-          return;
-        }
         throw error;
       }
 
       if (isSpotifySession && providerToken) {
+        setStatusMessage('Pulling in your music...');
         try {
           await supabase.functions.invoke('sync-spotify-vybe', {
             body: { spotifyAccessToken: providerToken },
           });
-        } catch (e) {
-          console.warn('Initial Spotify sync skipped:', e);
+        } catch {
+          // Non-blocking: user can still enter VYBE
         }
       }
 
-      router.replace('/profile');
+      setStatusMessage('Opening VYBE...');
+      try {
+        router.replace('/profile');
+      } catch {
+        router.navigate('/profile');
+      }
+      if (typeof window !== 'undefined') {
+        setTimeout(() => {
+          if (window.location.pathname.includes('onboarding')) {
+            window.location.assign('/profile');
+          }
+        }, 350);
+      }
     } catch (err: any) {
-      Alert.alert('Onboarding Error', err?.message || 'Could not save profile.');
+      setStatusMessage(null);
+      setErrorMessage(err?.message || "Couldn't finish setup. Tap Enter VYBE to retry.");
     } finally {
       setSaving(false);
     }
   };
 
-  const renderChips = (
-    title: string,
-    options: string[],
-    selected: string[],
-    setter: React.Dispatch<React.SetStateAction<string[]>>
-  ) => (
-    <View style={{ marginBottom: 20 }}>
-      <Text style={styles.label}>{title}</Text>
-      <View style={styles.chipsWrap}>
-        {options.map((opt) => {
-          const key = opt.toLowerCase();
-          const active = selected.includes(key);
-          return (
-            <TouchableOpacity
-              key={opt}
-              style={[styles.chip, active && styles.chipActive]}
-              onPress={() => toggleTag(opt, selected, setter)}
-            >
-              <Text style={[styles.chipText, active && styles.chipTextActive]}>{opt}</Text>
-            </TouchableOpacity>
-          );
-        })}
-      </View>
-    </View>
-  );
-
   if (checking) {
     return (
       <View style={[styles.container, styles.center]}>
         <ActivityIndicator color="#1DB954" size="large" />
+        <Text style={styles.loadingText}>Getting your space ready...</Text>
       </View>
     );
   }
 
+  const currentMeta = STEPS[step - 1];
+  const progressWidth = progressAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: ['0%', '100%'],
+  });
+
+  const renderChipGrid = (
+    options: string[],
+    selected: string[],
+    setter: React.Dispatch<React.SetStateAction<string[]>>
+  ) => (
+    <View style={styles.chipsWrap}>
+      {options.map((opt) => {
+        const key = opt.toLowerCase();
+        const active = selected.includes(key);
+        return (
+          <TouchableOpacity
+            key={opt}
+            style={[styles.chip, active && styles.chipActive]}
+            onPress={() => toggleTag(opt, selected, setter)}
+            activeOpacity={0.82}
+          >
+            <Ionicons
+              name={active ? 'checkmark-circle' : 'add-circle-outline'}
+              size={16}
+              color={active ? '#000000' : '#A1A1AA'}
+            />
+            <Text style={[styles.chipText, active && styles.chipTextActive]}>{opt}</Text>
+          </TouchableOpacity>
+        );
+      })}
+    </View>
+  );
+
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
-      <Text style={styles.badge}>VERIFIED · STEP 1 OF 1</Text>
-      <Text style={styles.title}>Set Your VYBE Profile</Text>
-      <Text style={styles.subtitle}>
-        Matching weights: Interests (35%), Vibe (25%), Activity — Spotify & Games (40%).
+      <View style={styles.progressTrack}>
+        <Animated.View style={[styles.progressFill, { width: progressWidth }]} />
+      </View>
+
+      <Text style={styles.stepLabel}>
+        Step {step} of {STEPS.length}
       </Text>
 
-      <Text style={styles.label}>Display Name</Text>
-      <TextInput
-        style={styles.input}
-        value={displayName}
-        onChangeText={setDisplayName}
-        placeholder="Your name"
-        placeholderTextColor="#71717A"
-      />
+      <Animated.View style={{ transform: [{ translateY: stepAnim }] }}>
+        <View style={styles.stageCard}>
+          <Text style={styles.title}>{currentMeta.title}</Text>
+          <Text style={styles.subtitle}>{currentMeta.subtitle}</Text>
 
-      <Text style={styles.label}>Unique Username</Text>
-      <TextInput
-        style={styles.input}
-        value={username}
-        onChangeText={setUsername}
-        autoCapitalize="none"
-        placeholder="e.g. seun_vybe"
-        placeholderTextColor="#71717A"
-      />
+          {errorMessage && (
+            <View style={styles.errorBox}>
+              <Ionicons name="alert-circle" size={18} color="#FCA5A5" />
+              <Text style={styles.errorText}>{errorMessage}</Text>
+            </View>
+          )}
 
-      <Text style={styles.label}>Bio</Text>
-      <TextInput
-        style={[styles.input, { height: 76 }]}
-        value={bio}
-        onChangeText={setBio}
-        multiline
-        placeholder="Short intro..."
-        placeholderTextColor="#71717A"
-      />
+          {step === 1 && (
+            <>
+              <Text style={styles.fieldLabel}>What should people call you?</Text>
+              <TextInput
+                style={styles.input}
+                value={displayName}
+                onChangeText={setDisplayName}
+                placeholder="Your name"
+                placeholderTextColor="#71717A"
+              />
 
-      {renderChips('Interests (35%)', INTEREST_OPTIONS, interests, setInterests)}
-      {renderChips('Vibe / Personality (25%)', VIBE_OPTIONS, vibeTags, setVibeTags)}
-      {renderChips('Games & Apps (40% w/ Spotify)', GAME_OPTIONS, gameTags, setGameTags)}
+              <Text style={styles.fieldLabel}>Your handle</Text>
+              <TextInput
+                style={styles.input}
+                value={username}
+                onChangeText={setUsername}
+                autoCapitalize="none"
+                placeholder="e.g. seun_vybe"
+                placeholderTextColor="#71717A"
+              />
 
-      <TouchableOpacity style={styles.primaryBtn} onPress={handleComplete} disabled={saving}>
-        {saving ? (
-          <ActivityIndicator color="#000000" />
-        ) : (
-          <Text style={styles.primaryBtnText}>Enter VYBE</Text>
-        )}
-      </TouchableOpacity>
+              <Text style={styles.fieldLabel}>Short bio</Text>
+              <TextInput
+                style={[styles.input, { height: 84 }]}
+                value={bio}
+                onChangeText={setBio}
+                multiline
+                placeholder="Late-night playlists, weekend matches, good banter..."
+                placeholderTextColor="#71717A"
+              />
+            </>
+          )}
+
+          {step === 2 && renderChipGrid(INTEREST_OPTIONS, interests, setInterests)}
+          {step === 3 && renderChipGrid(VIBE_OPTIONS, vibeTags, setVibeTags)}
+          {step === 4 && (
+            <>
+              {renderChipGrid(GAME_OPTIONS, gameTags, setGameTags)}
+              <View style={styles.musicNote}>
+                <Ionicons name="musical-notes" size={18} color="#1DB954" />
+                <Text style={styles.musicNoteText}>
+                  {isSpotifySession
+                    ? 'Spotify is linked — we’ll bring in your recent listening tags.'
+                    : 'You can connect Spotify anytime in Settings to match live tracks.'}
+                </Text>
+              </View>
+            </>
+          )}
+        </View>
+
+        <View style={styles.navRow}>
+          {step > 1 && (
+            <TouchableOpacity
+              style={styles.backBtn}
+              onPress={() => animateToStep(step - 1)}
+              disabled={saving}
+            >
+              <Ionicons name="arrow-back" size={18} color="#FFFFFF" />
+              <Text style={styles.backText}>Back</Text>
+            </TouchableOpacity>
+          )}
+
+          {step < STEPS.length ? (
+            <TouchableOpacity
+              style={[styles.nextBtn, { flex: 1 }]}
+              onPress={() => animateToStep(step + 1)}
+              activeOpacity={0.88}
+            >
+              <Text style={styles.nextText}>Keep Going</Text>
+              <Ionicons name="arrow-forward" size={18} color="#000000" />
+            </TouchableOpacity>
+          ) : (
+            <TouchableOpacity
+              style={[styles.nextBtn, { flex: 1 }, saving && { opacity: 0.75 }]}
+              onPress={handleEnterVybe}
+              disabled={saving}
+              activeOpacity={0.88}
+            >
+              {saving ? (
+                <>
+                  <ActivityIndicator color="#000000" size="small" />
+                  <Text style={styles.nextText}>{statusMessage || 'Saving...'}</Text>
+                </>
+              ) : (
+                <>
+                  <Text style={styles.nextText}>Enter VYBE</Text>
+                  <Ionicons name="sparkles" size={18} color="#000000" />
+                </>
+              )}
+            </TouchableOpacity>
+          )}
+        </View>
+      </Animated.View>
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#0D0D0F' },
-  center: { justifyContent: 'center', alignItems: 'center' },
-  content: { padding: 24, paddingTop: 64, paddingBottom: 48 },
-  badge: { color: '#1DB954', fontSize: 12, fontWeight: '800', letterSpacing: 1 },
-  title: { color: '#FFFFFF', fontSize: 28, fontWeight: '900', marginTop: 4 },
-  subtitle: { color: '#A1A1AA', fontSize: 13, marginTop: 4, marginBottom: 22, lineHeight: 19 },
-  label: { color: '#E4E4E7', fontSize: 13, fontWeight: '700', marginBottom: 8 },
+  center: { justifyContent: 'center', alignItems: 'center', gap: 12 },
+  loadingText: { color: '#A1A1AA', fontSize: 14, fontWeight: '600' },
+  content: { padding: 22, paddingTop: 56, paddingBottom: 48 },
+  progressTrack: {
+    height: 6,
+    backgroundColor: '#1F1F24',
+    borderRadius: 999,
+    overflow: 'hidden',
+    marginBottom: 14,
+  },
+  progressFill: { height: '100%', backgroundColor: '#1DB954', borderRadius: 999 },
+  stepLabel: { color: '#1DB954', fontSize: 12, fontWeight: '800', marginBottom: 10 },
+  stageCard: {
+    backgroundColor: '#141418',
+    borderRadius: 24,
+    padding: 20,
+    borderWidth: 1,
+    borderColor: '#27272A',
+    marginBottom: 18,
+  },
+  title: { color: '#FFFFFF', fontSize: 26, fontWeight: '900' },
+  subtitle: { color: '#A1A1AA', fontSize: 14, marginTop: 4, marginBottom: 20, lineHeight: 20 },
+  errorBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#2A1215',
+    borderColor: '#7F1D1D',
+    borderWidth: 1,
+    padding: 12,
+    borderRadius: 14,
+    marginBottom: 14,
+  },
+  errorText: { flex: 1, color: '#FCA5A5', fontSize: 13 },
+  fieldLabel: { color: '#E4E4E7', fontSize: 13, fontWeight: '700', marginBottom: 6 },
   input: {
-    backgroundColor: '#18181B',
+    backgroundColor: '#0D0D0F',
     color: '#FFFFFF',
     padding: 14,
-    borderRadius: 12,
+    borderRadius: 14,
     borderWidth: 1,
     borderColor: '#27272A',
     marginBottom: 14,
     fontSize: 15,
   },
-  chipsWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  chipsWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
   chip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
     backgroundColor: '#18181B',
     borderWidth: 1,
     borderColor: '#27272A',
-    paddingVertical: 8,
+    paddingVertical: 10,
     paddingHorizontal: 14,
-    borderRadius: 20,
+    borderRadius: 999,
   },
   chipActive: { backgroundColor: '#1DB954', borderColor: '#1DB954' },
   chipText: { color: '#E4E4E7', fontSize: 13, fontWeight: '600' },
   chipTextActive: { color: '#000000', fontWeight: '800' },
-  primaryBtn: {
-    backgroundColor: '#1DB954',
-    padding: 16,
-    borderRadius: 28,
+  musicNote: {
+    flexDirection: 'row',
     alignItems: 'center',
-    marginTop: 8,
+    gap: 10,
+    marginTop: 18,
+    padding: 14,
+    borderRadius: 16,
+    backgroundColor: '#12261B',
+    borderWidth: 1,
+    borderColor: '#1F3A2B',
   },
-  primaryBtnText: { color: '#000000', fontWeight: '900', fontSize: 16 },
+  musicNoteText: { flex: 1, color: '#D1FAE5', fontSize: 13, lineHeight: 18 },
+  navRow: { flexDirection: 'row', gap: 12, alignItems: 'center' },
+  backBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 15,
+    paddingHorizontal: 18,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: '#27272A',
+    backgroundColor: '#18181B',
+  },
+  backText: { color: '#FFFFFF', fontWeight: '700', fontSize: 14 },
+  nextBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: '#1DB954',
+    paddingVertical: 16,
+    borderRadius: 999,
+  },
+  nextText: { color: '#000000', fontWeight: '900', fontSize: 15 },
 });
