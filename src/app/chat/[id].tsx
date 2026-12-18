@@ -27,14 +27,10 @@ export default function ChatScreen() {
   const [sending, setSending] = useState(false);
   const [safetyOpen, setSafetyOpen] = useState(false);
 
-  // Client-side E2EE state
   const [myPrivateKey, setMyPrivateKey] = useState<CryptoKey | null>(null);
   const [e2eeEnabled, setE2eeEnabled] = useState(false);
-
-  // Smart icebreakers
   const [smartIcebreakers, setSmartIcebreakers] = useState<string[]>([]);
 
-  // WebRTC call state (web preview; native requires react-native-webrtc or LiveKit/Agora)
   const [callMode, setCallMode] = useState<'none' | 'audio' | 'video'>('none');
   const [callStatus, setCallStatus] = useState<string>('');
   const pcRef = useRef<RTCPeerConnection | null>(null);
@@ -68,14 +64,15 @@ export default function ChatScreen() {
   const loadChat = useCallback(async () => {
     if (!otherUserId) return;
     try {
-      const { data: { user } } = await supabase.auth.getUser();
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
       if (!user) {
         router.replace('/auth');
         return;
       }
       setUserId(user.id);
 
-      // Ensure current device has an ECDH keypair and publish public_key if missing
       let activePrivKey = myPrivateKey;
       const keyPair = await ensureKeyPair();
       if (keyPair) {
@@ -342,7 +339,7 @@ export default function ChatScreen() {
   if (loading) {
     return (
       <View style={[styles.container, styles.center]}>
-        <ActivityIndicator color="#1DB954" size="large" />
+        <ActivityIndicator color="#00A884" size="large" />
       </View>
     );
   }
@@ -362,11 +359,17 @@ export default function ChatScreen() {
     <View style={styles.container}>
       <View style={styles.header}>
         <TouchableOpacity onPress={() => router.back()}>
-          <Text style={styles.backText}>← Back</Text>
+          <Ionicons name="arrow-back" size={22} color="#E9EDEF" />
         </TouchableOpacity>
-        <Text style={styles.title} numberOfLines={1}>
-          {otherLabel}
-        </Text>
+        <TouchableOpacity
+          style={styles.headerInfo}
+          onPress={() => router.push(`/user/${otherUserId}`)}
+        >
+          <Text style={styles.title} numberOfLines={1}>
+            {otherLabel}
+          </Text>
+          <Text style={styles.subtitle}>tap for contact info</Text>
+        </TouchableOpacity>
 
         <TouchableOpacity
           onPress={toggleE2ee}
@@ -379,7 +382,7 @@ export default function ChatScreen() {
           <Ionicons
             name={e2eeEnabled ? 'lock-closed' : 'lock-open-outline'}
             size={15}
-            color={e2eeEnabled ? '#00A884' : '#A1A1AA'}
+            color={e2eeEnabled ? '#00A884' : '#8696A0'}
           />
           <Text style={[styles.lockText, e2eeEnabled && { color: '#00A884' }]}>
             {e2eeEnabled ? 'E2EE' : 'Off'}
@@ -389,15 +392,15 @@ export default function ChatScreen() {
         {isAccepted && (
           <View style={styles.callActions}>
             <TouchableOpacity style={styles.callBtn} onPress={() => startCall('audio')}>
-              <Text style={styles.callBtnText}>Call</Text>
+              <Ionicons name="call" size={16} color="#E9EDEF" />
             </TouchableOpacity>
             <TouchableOpacity style={styles.callBtn} onPress={() => startCall('video')}>
-              <Text style={styles.callBtnText}>Video</Text>
+              <Ionicons name="videocam" size={16} color="#E9EDEF" />
             </TouchableOpacity>
           </View>
         )}
         <TouchableOpacity onPress={() => setSafetyOpen(true)} style={styles.safetyBtn}>
-          <Ionicons name="flag-outline" size={18} color="#EF4444" />
+          <Ionicons name="ellipsis-vertical" size={18} color="#E9EDEF" />
         </TouchableOpacity>
       </View>
 
@@ -418,7 +421,7 @@ export default function ChatScreen() {
         </View>
       )}
 
-      <ScrollView style={styles.messages} contentContainerStyle={{ padding: 16 }}>
+      <ScrollView style={styles.messages} contentContainerStyle={{ padding: 14 }}>
         {request?.status === 'pending' && (
           <View style={styles.requestCard}>
             <Text style={styles.requestLabel}>
@@ -450,13 +453,11 @@ export default function ChatScreen() {
           const mine = m.sender_id === userId;
           return (
             <View key={m.id} style={[styles.bubble, mine ? styles.bubbleMine : styles.bubbleOther]}>
-              <Text style={[styles.bubbleText, mine && { color: '#000000' }]}>
-                {m.displayContent ?? m.content}
-              </Text>
+              <Text style={styles.bubbleText}>{m.displayContent ?? m.content}</Text>
               {m.isEncrypted && (
                 <View style={styles.cipherRow}>
-                  <Ionicons name="lock-closed" size={10} color={mine ? '#052E16' : '#00A884'} />
-                  <Text style={[styles.cipherLabel, mine && { color: '#052E16' }]}>Encrypted</Text>
+                  <Ionicons name="lock-closed" size={10} color="#A7F3D0" />
+                  <Text style={styles.cipherLabel}>Encrypted</Text>
                 </View>
               )}
             </View>
@@ -492,12 +493,12 @@ export default function ChatScreen() {
                   : 'Send your 1 intro message...'
                 : e2eeEnabled
                   ? 'Encrypted message...'
-                  : 'Message...'
+                  : 'Message'
             }
-            placeholderTextColor="#71717A"
+            placeholderTextColor="#8696A0"
           />
           <TouchableOpacity style={styles.sendBtn} onPress={handleSend} disabled={sending}>
-            <Text style={styles.sendText}>{sending ? '...' : 'Send'}</Text>
+            <Ionicons name="send" size={18} color="#000000" />
           </TouchableOpacity>
         </View>
       )}
@@ -517,115 +518,109 @@ export default function ChatScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#0D0D0F' },
+  container: { flex: 1, backgroundColor: '#0B141A' },
   center: { justifyContent: 'center', alignItems: 'center' },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-    paddingTop: 54,
-    paddingHorizontal: 18,
-    paddingBottom: 14,
-    borderBottomWidth: 1,
-    borderBottomColor: '#27272A',
+    paddingTop: 50,
+    paddingHorizontal: 14,
+    paddingBottom: 12,
+    backgroundColor: '#202C33',
   },
-  backText: { color: '#1DB954', fontSize: 15, fontWeight: '700' },
-  title: { flex: 1, color: '#FFFFFF', fontSize: 17, fontWeight: '800' },
+  headerInfo: { flex: 1 },
+  title: { color: '#E9EDEF', fontSize: 16, fontWeight: '700' },
+  subtitle: { color: '#8696A0', fontSize: 11 },
   lockBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    backgroundColor: '#18181B',
+    backgroundColor: '#111B21',
     borderWidth: 1,
-    borderColor: '#27272A',
+    borderColor: '#2A3942',
     paddingHorizontal: 9,
     paddingVertical: 5,
     borderRadius: 14,
   },
   lockBtnActive: { borderColor: '#00A884', backgroundColor: '#0E241E' },
   lockBtnDisabled: { opacity: 0.6 },
-  lockText: { color: '#A1A1AA', fontSize: 11, fontWeight: '800' },
+  lockText: { color: '#8696A0', fontSize: 11, fontWeight: '800' },
   callActions: { flexDirection: 'row', gap: 6 },
   callBtn: {
-    backgroundColor: '#18181B',
-    borderWidth: 1,
-    borderColor: '#1DB954',
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 16,
+    backgroundColor: '#111B21',
+    padding: 8,
+    borderRadius: 18,
   },
-  callBtnText: { color: '#1DB954', fontSize: 12, fontWeight: '800' },
-  safetyBtn: {
-    padding: 6,
-    borderRadius: 14,
-    backgroundColor: '#18181B',
-    borderWidth: 1,
-    borderColor: '#27272A',
-  },
+  safetyBtn: { padding: 4 },
   callBanner: {
-    backgroundColor: '#14231A',
+    backgroundColor: '#0E241E',
     borderBottomWidth: 1,
-    borderBottomColor: '#1DB954',
+    borderBottomColor: '#00A884',
     padding: 14,
     alignItems: 'center',
     gap: 10,
   },
-  callStatusText: { color: '#1DB954', fontWeight: '800', fontSize: 13 },
+  callStatusText: { color: '#00A884', fontWeight: '800', fontSize: 13 },
   videoRow: { flexDirection: 'row', gap: 10 },
   hangupBtn: { backgroundColor: '#EF4444', paddingHorizontal: 18, paddingVertical: 8, borderRadius: 20 },
   hangupText: { color: '#FFFFFF', fontWeight: '800', fontSize: 13 },
   messages: { flex: 1 },
   requestCard: {
-    backgroundColor: '#18181B',
+    backgroundColor: '#111B21',
     borderWidth: 1,
-    borderColor: '#27272A',
+    borderColor: '#222E35',
     borderRadius: 14,
     padding: 16,
     marginBottom: 16,
   },
-  requestLabel: { color: '#1DB954', fontSize: 12, fontWeight: '700', marginBottom: 6 },
-  requestBody: { color: '#FFFFFF', fontSize: 15, marginBottom: 12 },
+  requestLabel: { color: '#00A884', fontSize: 12, fontWeight: '700', marginBottom: 6 },
+  requestBody: { color: '#E9EDEF', fontSize: 15, marginBottom: 12 },
   row: { flexDirection: 'row', gap: 10 },
-  acceptBtn: { backgroundColor: '#1DB954', paddingVertical: 10, paddingHorizontal: 18, borderRadius: 20 },
+  acceptBtn: { backgroundColor: '#00A884', paddingVertical: 10, paddingHorizontal: 18, borderRadius: 20 },
   acceptText: { color: '#000000', fontWeight: '800' },
   declineBtn: { borderWidth: 1, borderColor: '#EF4444', paddingVertical: 10, paddingHorizontal: 18, borderRadius: 20 },
   declineText: { color: '#EF4444', fontWeight: '800' },
-  hint: { color: '#A1A1AA', fontSize: 13 },
-  bubble: { maxWidth: '80%', padding: 12, borderRadius: 14, marginBottom: 10 },
-  bubbleMine: { alignSelf: 'flex-end', backgroundColor: '#1DB954' },
-  bubbleOther: { alignSelf: 'flex-start', backgroundColor: '#18181B', borderWidth: 1, borderColor: '#27272A' },
-  bubbleText: { color: '#FFFFFF', fontSize: 14 },
+  hint: { color: '#8696A0', fontSize: 13 },
+  bubble: { maxWidth: '80%', padding: 11, borderRadius: 12, marginBottom: 8 },
+  bubbleMine: { alignSelf: 'flex-end', backgroundColor: '#005C4B', borderTopRightRadius: 2 },
+  bubbleOther: { alignSelf: 'flex-start', backgroundColor: '#202C33', borderTopLeftRadius: 2 },
+  bubbleText: { color: '#E9EDEF', fontSize: 14, lineHeight: 20 },
   cipherRow: { flexDirection: 'row', alignItems: 'center', gap: 3, marginTop: 4, alignSelf: 'flex-end' },
-  cipherLabel: { fontSize: 10, fontWeight: '700', color: '#00A884' },
-  icebreakerScroll: { maxHeight: 46, paddingHorizontal: 14, marginBottom: 4 },
+  cipherLabel: { fontSize: 10, fontWeight: '700', color: '#A7F3D0' },
+  icebreakerScroll: { maxHeight: 46, paddingHorizontal: 12, marginBottom: 4 },
   icebreakerRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
   icebreakerChip: {
-    backgroundColor: '#18181B',
-    borderColor: '#27272A',
+    backgroundColor: '#111B21',
+    borderColor: '#222E35',
     borderWidth: 1,
     borderRadius: 16,
     paddingHorizontal: 12,
     paddingVertical: 7,
   },
-  icebreakerText: { color: '#1DB954', fontSize: 12, fontWeight: '700' },
+  icebreakerText: { color: '#00A884', fontSize: 12, fontWeight: '700' },
   composer: {
     flexDirection: 'row',
-    gap: 10,
-    padding: 14,
-    borderTopWidth: 1,
-    borderTopColor: '#27272A',
-    backgroundColor: '#0D0D0F',
+    gap: 8,
+    padding: 10,
+    backgroundColor: '#0B141A',
+    alignItems: 'center',
   },
   input: {
     flex: 1,
-    backgroundColor: '#18181B',
-    color: '#FFFFFF',
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    borderRadius: 20,
-    borderWidth: 1,
-    borderColor: '#27272A',
+    backgroundColor: '#2A3942',
+    color: '#E9EDEF',
+    paddingHorizontal: 16,
+    paddingVertical: 11,
+    borderRadius: 24,
+    fontSize: 15,
   },
-  sendBtn: { backgroundColor: '#1DB954', paddingHorizontal: 18, borderRadius: 20, justifyContent: 'center' },
-  sendText: { color: '#000000', fontWeight: '800' },
+  sendBtn: {
+    backgroundColor: '#00A884',
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
 });

@@ -1,24 +1,26 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Modal,
   View,
   Text,
   Image,
-  TouchableOpacity,
-  Pressable,
   TextInput,
+  TouchableOpacity,
   StyleSheet,
-  Animated,
+  Platform,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 
-type StoryViewerProps = {
+type Props = {
   visible: boolean;
   stories: any[];
   initialIndex?: number;
   onClose: () => void;
-  onReply?: (storyId: string, text: string) => Promise<void>;
+  onReply: (storyId: string, text: string) => Promise<void> | void;
 };
+
+const isVideoUrl = (url?: string | null) =>
+  !!url && /\.(mp4|webm|mov|m4v)(\?|$)/i.test(url);
 
 export default function StoryViewer({
   visible,
@@ -26,108 +28,144 @@ export default function StoryViewer({
   initialIndex = 0,
   onClose,
   onReply,
-}: StoryViewerProps) {
+}: Props) {
   const [index, setIndex] = useState(initialIndex);
-  const [reply, setReply] = useState('');
-  const progress = useRef(new Animated.Value(0)).current;
+  const [replyText, setReplyText] = useState('');
+  const [sending, setSending] = useState(false);
 
   useEffect(() => {
-    setIndex(initialIndex);
-  }, [initialIndex, visible]);
-
-  useEffect(() => {
-    if (!visible || !stories[index]) return;
-    progress.setValue(0);
-
-    const anim = Animated.timing(progress, {
-      toValue: 1,
-      duration: 5000,
-      useNativeDriver: false,
-    });
-
-    anim.start(({ finished }) => {
-      if (finished) {
-        if (index < stories.length - 1) setIndex((i) => i + 1);
-        else onClose();
-      }
-    });
-
-    return () => anim.stop();
-  }, [visible, index, stories, onClose, progress]);
+    setIndex(Math.max(0, Math.min(initialIndex, Math.max(0, stories.length - 1))));
+  }, [initialIndex, stories.length, visible]);
 
   const current = stories[index];
-  if (!current) return null;
+  const isVideo = isVideoUrl(current?.media_url);
 
-  const goPrev = () => setIndex((i) => Math.max(0, i - 1));
-  const goNext = () => (index < stories.length - 1 ? setIndex((i) => i + 1) : onClose());
+  useEffect(() => {
+    if (!visible || !current || isVideo) return;
+    const timer = setTimeout(() => {
+      if (index + 1 < stories.length) {
+        setIndex((prev) => prev + 1);
+      } else {
+        onClose();
+      }
+    }, 6500);
+    return () => clearTimeout(timer);
+  }, [visible, current, isVideo, index, stories.length, onClose]);
 
-  const handleSendReply = async () => {
-    if (!reply.trim() || !onReply) return;
-    await onReply(current.id, reply.trim());
-    setReply('');
+  if (!visible || !current) return null;
+
+  const author = current.profile?.username || current.profile?.display_name || 'vyber';
+
+  const handlePrev = () => {
+    if (index > 0) setIndex((prev) => prev - 1);
+  };
+
+  const handleNext = () => {
+    if (index + 1 < stories.length) {
+      setIndex((prev) => prev + 1);
+    } else {
+      onClose();
+    }
+  };
+
+  const submitReply = async () => {
+    const clean = replyText.trim();
+    if (!clean || sending) return;
+    setSending(true);
+    try {
+      await onReply(current.id, clean);
+      setReplyText('');
+    } finally {
+      setSending(false);
+    }
   };
 
   return (
-    <Modal visible={visible} transparent={false} animationType="fade">
+    <Modal visible={visible} animationType="fade" transparent={false} onRequestClose={onClose}>
       <View style={styles.root}>
-        {current.media_url ? (
-          <Image source={{ uri: current.media_url }} style={styles.fullMedia} />
-        ) : (
-          <View style={styles.textBg}>
-            <Text style={styles.bigText}>{current.text_content || 'Live moment'}</Text>
-          </View>
-        )}
-
-        {/* Tap zones */}
-        <View style={styles.tapZones}>
-          <Pressable style={{ flex: 1 }} onPress={goPrev} />
-          <Pressable style={{ flex: 1 }} onPress={goNext} />
-        </View>
-
         {/* Segmented Progress Bars */}
-        <View style={styles.progressRow}>
+        <View style={styles.barsRow}>
           {stories.map((s, i) => (
-            <View key={s.id} style={styles.track}>
-              {i < index ? (
-                <View style={[styles.fill, { width: '100%' }]} />
-              ) : i === index ? (
-                <Animated.View
-                  style={[
-                    styles.fill,
-                    {
-                      width: progress.interpolate({
-                        inputRange: [0, 1],
-                        outputRange: ['0%', '100%'],
-                      }),
-                    },
-                  ]}
-                />
-              ) : null}
+            <View key={s.id || i} style={styles.barTrack}>
+              <View
+                style={[
+                  styles.barFill,
+                  { width: i < index ? '100%' : i === index ? '65%' : '0%' },
+                ]}
+              />
             </View>
           ))}
         </View>
 
-        {/* Header */}
+        {/* Top Header */}
         <View style={styles.header}>
-          <Text style={styles.author}>
-            @{current.profile?.username || current.profile?.display_name || 'vyber'}
-          </Text>
-          <TouchableOpacity onPress={onClose}>
-            <Ionicons name="close" size={28} color="#FFFFFF" />
+          <View style={styles.authorRow}>
+            {current.profile?.avatar_url ? (
+              <Image source={{ uri: current.profile.avatar_url }} style={styles.avatar} />
+            ) : (
+              <View style={styles.avatarFallback}>
+                <Text style={styles.avatarText}>{author[0]?.toUpperCase() || 'V'}</Text>
+              </View>
+            )}
+            <View>
+              <Text style={styles.author}>@{author}</Text>
+              {current.music_overlay ? (
+                <Text style={styles.music}>♪ {current.music_overlay}</Text>
+              ) : null}
+            </View>
+          </View>
+          <TouchableOpacity onPress={onClose} style={styles.closeBtn}>
+            <Ionicons name="close" size={26} color="#E9EDEF" />
           </TouchableOpacity>
         </View>
 
-        {/* Reply Bar */}
+        {/* Media Stage */}
+        <View style={styles.stage}>
+          {current.media_url && isVideo && Platform.OS === 'web' ? (
+            <video
+              src={current.media_url}
+              autoPlay
+              controls
+              playsInline
+              onEnded={handleNext}
+              style={{ width: '100%', height: '100%', objectFit: 'contain' }}
+            />
+          ) : current.media_url ? (
+            <Image
+              source={{ uri: current.media_url }}
+              style={styles.image}
+              resizeMode="contain"
+            />
+          ) : (
+            <View style={styles.textStage}>
+              <Text style={styles.bigText}>{current.text_content || 'Live status'}</Text>
+            </View>
+          )}
+
+          {current.media_url && current.text_content ? (
+            <View style={styles.captionOverlay}>
+              <Text style={styles.captionText}>{current.text_content}</Text>
+            </View>
+          ) : null}
+
+          {/* Left/Right Tap Zones */}
+          <View style={styles.tapZones} pointerEvents="box-none">
+            <TouchableOpacity style={styles.tapHalf} onPress={handlePrev} />
+            <TouchableOpacity style={styles.tapHalf} onPress={handleNext} />
+          </View>
+        </View>
+
+        {/* Reply Composer */}
         <View style={styles.replyBar}>
           <TextInput
-            style={styles.replyInput}
-            placeholder="Send a reply..."
-            placeholderTextColor="#D4D4D8"
-            value={reply}
-            onChangeText={setReply}
+            style={styles.input}
+            placeholder={`Reply to @${author}...`}
+            placeholderTextColor="#8696A0"
+            value={replyText}
+            onChangeText={setReplyText}
           />
-          <TouchableOpacity style={styles.sendBtn} onPress={handleSendReply}>
-            <Ionicons name="paper-plane" size={18} color="#000000" />
+          <TouchableOpacity style={styles.sendBtn} onPress={submitReply} disabled={sending}>
+            <Ionicons name="send" size={18} color="#000" />
           </TouchableOpacity>
         </View>
       </View>
@@ -136,27 +174,82 @@ export default function StoryViewer({
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: '#000' },
-  fullMedia: { ...StyleSheet.absoluteFillObject, resizeMode: 'cover' },
-  textBg: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 28, backgroundColor: '#12261B' },
-  bigText: { color: '#FFFFFF', fontSize: 28, fontWeight: '900', textAlign: 'center' },
-  tapZones: { ...StyleSheet.absoluteFillObject, flexDirection: 'row' },
-  progressRow: { position: 'absolute', top: 50, left: 12, right: 12, flexDirection: 'row', gap: 5 },
-  track: { flex: 1, height: 3, backgroundColor: 'rgba(255,255,255,0.3)', borderRadius: 2, overflow: 'hidden' },
-  fill: { height: '100%', backgroundColor: '#FFFC00' },
-  header: { position: 'absolute', top: 64, left: 16, right: 16, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  author: { color: '#FFFFFF', fontSize: 15, fontWeight: '800' },
-  replyBar: { position: 'absolute', bottom: 32, left: 16, right: 16, flexDirection: 'row', gap: 10, alignItems: 'center' },
-  replyInput: {
+  root: { flex: 1, backgroundColor: '#0B141A', justifyContent: 'space-between' },
+  barsRow: {
+    flexDirection: 'row',
+    gap: 4,
+    paddingTop: 48,
+    paddingHorizontal: 12,
+  },
+  barTrack: { flex: 1, height: 3, borderRadius: 2, backgroundColor: 'rgba(255,255,255,0.25)' },
+  barFill: { height: '100%', borderRadius: 2, backgroundColor: '#00A884' },
+  header: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
+  authorRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  avatar: { width: 36, height: 36, borderRadius: 18 },
+  avatarFallback: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: '#202C33',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatarText: { color: '#E9EDEF', fontWeight: '800' },
+  author: { color: '#E9EDEF', fontWeight: '800', fontSize: 14 },
+  music: { color: '#00A884', fontSize: 11, fontWeight: '700' },
+  closeBtn: { padding: 4 },
+  stage: { flex: 1, position: 'relative', justifyContent: 'center', alignItems: 'center' },
+  image: { width: '100%', height: '100%' },
+  textStage: {
     flex: 1,
-    color: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.45)',
-    backgroundColor: 'rgba(0,0,0,0.45)',
-    borderRadius: 999,
+    width: '100%',
+    backgroundColor: '#005C4B',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 24,
+  },
+  bigText: { color: '#FFFFFF', fontSize: 28, fontWeight: '800', textAlign: 'center' },
+  captionOverlay: {
+    position: 'absolute',
+    bottom: 18,
+    left: 16,
+    right: 16,
+    backgroundColor: 'rgba(11, 20, 26, 0.72)',
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 12,
+  },
+  captionText: { color: '#E9EDEF', fontSize: 15, textAlign: 'center', fontWeight: '600' },
+  tapZones: { ...StyleSheet.absoluteFillObject, flexDirection: 'row' },
+  tapHalf: { flex: 1 },
+  replyBar: {
+    flexDirection: 'row',
+    gap: 8,
+    padding: 12,
+    backgroundColor: '#111B21',
+    alignItems: 'center',
+  },
+  input: {
+    flex: 1,
+    backgroundColor: '#2A3942',
+    color: '#E9EDEF',
+    borderRadius: 24,
     paddingHorizontal: 16,
-    paddingVertical: 12,
+    paddingVertical: 10,
     fontSize: 14,
   },
-  sendBtn: { backgroundColor: '#1DB954', padding: 12, borderRadius: 999 },
+  sendBtn: {
+    backgroundColor: '#00A884',
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
 });

@@ -82,6 +82,7 @@ export default function RootLayout() {
 <Tabs.Screen name="support" options={{ href: null }} />
 <Tabs.Screen name="live" options={{ href: null }} />
 <Tabs.Screen name="chat/[id]" options={{ href: null, tabBarStyle: { display: 'none' } }} />
+<Tabs.Screen name="user/[id]" options={{ href: null, tabBarStyle: { display: 'none' } }} />
     </Tabs>
   );
 }

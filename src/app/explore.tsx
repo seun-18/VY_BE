@@ -47,7 +47,9 @@ export default function ExploreScreen() {
 
   const loadExplore = useCallback(async () => {
     try {
-      const { data: { user } } = await supabase.auth.getUser();
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
       if (!user) {
         router.replace('/auth');
         return;
@@ -289,7 +291,7 @@ export default function ExploreScreen() {
         return (
           <View key={poll.id} style={styles.card}>
             <View style={styles.pollHeader}>
-              <TouchableOpacity onPress={() => router.push(`/chat/${poll.user_id}`)}>
+              <TouchableOpacity onPress={() => router.push(`/user/${poll.user_id}`)}>
                 <Text style={styles.author}>@{poll.profile?.username || author}</Text>
               </TouchableOpacity>
               <TouchableOpacity

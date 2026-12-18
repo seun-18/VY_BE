@@ -18,34 +18,49 @@ import { supabase } from '../../lib/supabase';
 import { getBlockedUserIds } from '../../lib/safety';
 import StoryViewer from '../components/StoryViewer';
 import SafetyModal from '../components/SafetyModal';
-import { VYBE_THEME } from '../constants/vybeTheme';
+
+const WA = {
+  bg: '#0B141A',
+  surface: '#111B21',
+  surfaceAlt: '#202C33',
+  accent: '#00A884',
+  text: '#E9EDEF',
+  muted: '#8696A0',
+  border: '#222E35',
+};
+
+const BG_SWATCHES = ['#0B141A', '#005C4B', '#1E3A8A', '#7C2D12', '#581C87', '#831843'];
+const TEXT_COLORS = ['#FFFFFF', '#00A884', '#FACC15', '#FB7185', '#38BDF8'];
+
+const isVideoUrl = (url?: string | null) =>
+  !!url && /\.(mp4|webm|mov|m4v)(\?|$)/i.test(url);
 
 export default function StoriesScreen() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [userId, setUserId] = useState<string | null>(null);
-  const [myHandle, setMyHandle] = useState<string>('vyber');
+  const [myHandle, setMyHandle] = useState('vyber');
   const [stories, setStories] = useState<any[]>([]);
   const [commentsByStory, setCommentsByStory] = useState<Record<string, any[]>>({});
 
-  // Story composer
-  const [composerOpen, setComposerOpen] = useState(false);
-  const [textContent, setTextContent] = useState('');
-  const [musicOverlay, setMusicOverlay] = useState('');
+  const [editorOpen, setEditorOpen] = useState(false);
   const [mediaUrl, setMediaUrl] = useState('');
+  const [mediaType, setMediaType] = useState<'image' | 'video' | null>(null);
+  const [overlayText, setOverlayText] = useState('');
+  const [caption, setCaption] = useState('');
+  const [musicOverlay, setMusicOverlay] = useState('');
+  const [bgColor, setBgColor] = useState(BG_SWATCHES[1]);
+  const [textColor, setTextColor] = useState(TEXT_COLORS[0]);
+  const [textLarge, setTextLarge] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [posting, setPosting] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Full-bleed viewer + reply mode
   const [viewerOpen, setViewerOpen] = useState(false);
   const [viewerIndex, setViewerIndex] = useState(0);
-  const [replyMode, setReplyMode] = useState<'public' | 'private'>('public');
-
-  // Inline comment drafts
+  const [replyMode, setReplyMode] = useState<'public' | 'private'>('private');
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
 
-  // Safety modal
   const [safetyTarget, setSafetyTarget] = useState<{
     id: string;
     userId: string;
@@ -54,7 +69,9 @@ export default function StoriesScreen() {
 
   const loadStories = useCallback(async () => {
     try {
-      const { data: { user } } = await supabase.auth.getUser();
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
       if (!user) {
         router.replace('/auth');
         return;
@@ -71,17 +88,12 @@ export default function StoriesScreen() {
           .gt('expires_at', nowIso)
           .order('created_at', { ascending: false })
           .limit(40),
-        supabase
-          .from('story_comments')
-          .select('*')
-          .order('created_at', { ascending: true }),
+        supabase.from('story_comments').select('*').order('created_at', { ascending: true }),
       ]);
 
       if (storiesRes.error) throw storiesRes.error;
 
-      const filteredStories = (storiesRes.data || []).filter(
-        (s) => !blockedSet.has(s.user_id)
-      );
+      const filteredStories = (storiesRes.data || []).filter((s) => !blockedSet.has(s.user_id));
 
       const profileIds = Array.from(
         new Set(
@@ -110,23 +122,13 @@ export default function StoriesScreen() {
       (commentsRes.data || []).forEach((c) => {
         if (blockedSet.has(c.user_id)) return;
         const ownerId = filteredStories.find((s) => s.id === c.story_id)?.user_id;
-        const canSee =
-          !c.is_private || c.user_id === user.id || ownerId === user.id;
-        if (!canSee) return;
-
-        commentMap[c.story_id] = commentMap[c.story_id] || [];
-        commentMap[c.story_id].push({
-          ...c,
-          profile: pMap.get(c.user_id) || null,
-        });
+        if (!c.is_private || c.user_id === user.id || ownerId === user.id) {
+          commentMap[c.story_id] = commentMap[c.story_id] || [];
+          commentMap[c.story_id].push({ ...c, profile: pMap.get(c.user_id) || null });
+        }
       });
 
-      setStories(
-        filteredStories.map((s) => ({
-          ...s,
-          profile: pMap.get(s.user_id) || null,
-        }))
-      );
+      setStories(filteredStories.map((s) => ({ ...s, profile: pMap.get(s.user_id) || null })));
       setCommentsByStory(commentMap);
     } catch (err: any) {
       Alert.alert('Stories error', err?.message || 'Could not load stories.');
@@ -146,15 +148,23 @@ export default function StoriesScreen() {
       if (!file || !userId) return;
       setUploading(true);
 
-      const ext = file.name.split('.').pop()?.toLowerCase() || 'jpeg';
+      const isVid = file.type.startsWith('video/');
+      const ext = file.name.split('.').pop()?.toLowerCase() || (isVid ? 'mp4' : 'jpeg');
       const path = `${userId}/story-${Date.now()}.${ext}`;
+
       const { error: upErr } = await supabase.storage
         .from('avatars')
-        .upload(path, file, { contentType: file.type || `image/${ext}`, upsert: true });
+        .upload(path, file, {
+          contentType: file.type || (isVid ? 'video/mp4' : `image/${ext}`),
+          upsert: true,
+        });
       if (upErr) throw upErr;
 
-      const { data: { publicUrl } } = supabase.storage.from('avatars').getPublicUrl(path);
+      const {
+        data: { publicUrl },
+      } = supabase.storage.from('avatars').getPublicUrl(path);
       setMediaUrl(publicUrl);
+      setMediaType(isVid ? 'video' : 'image');
     } catch (err: any) {
       Alert.alert('Upload failed', err?.message || 'Try again.');
     } finally {
@@ -163,27 +173,31 @@ export default function StoriesScreen() {
   };
 
   const publishStory = async () => {
-    if (!userId || (!textContent.trim() && !mediaUrl)) {
-      Alert.alert('Add content', 'Write a vibe note or attach a photo.');
+    if (!userId || (!overlayText.trim() && !caption.trim() && !mediaUrl)) {
+      Alert.alert('Add content', 'Add a photo, video, or status text.');
       return;
     }
 
     setPosting(true);
     try {
+      const combinedText = [overlayText.trim(), caption.trim()].filter(Boolean).join('\n');
       const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+
       const { error } = await supabase.from('stories').insert({
         user_id: userId,
-        text_content: textContent.trim() || null,
+        text_content: combinedText || null,
         music_overlay: musicOverlay.trim() || null,
         media_url: mediaUrl || null,
         expires_at: expiresAt,
       });
       if (error) throw error;
 
-      setTextContent('');
+      setOverlayText('');
+      setCaption('');
       setMusicOverlay('');
       setMediaUrl('');
-      setComposerOpen(false);
+      setMediaType(null);
+      setEditorOpen(false);
       await loadStories();
     } catch (err: any) {
       Alert.alert('Story failed', err?.message || 'Try again.');
@@ -193,17 +207,14 @@ export default function StoriesScreen() {
   };
 
   const sendStoryReply = async (storyId: string, text: string, isPrivate: boolean) => {
-    if (!userId) return;
-    const clean = text.trim();
-    if (!clean) return;
-
+    if (!userId || !text.trim()) return;
     const story = stories.find((s) => s.id === storyId);
     if (!story) return;
 
     const { error } = await supabase.from('story_comments').insert({
       story_id: storyId,
       user_id: userId,
-      content: clean,
+      content: text.trim(),
       is_private: isPrivate,
     });
     if (error) {
@@ -216,40 +227,26 @@ export default function StoriesScreen() {
         .invoke('send-push', {
           body: {
             recipientId: story.user_id,
-            title: isPrivate ? `Private reply from @${myHandle}` : `Story reply from @${myHandle}`,
-            body: clean,
+            title: isPrivate ? `Reply from @${myHandle}` : `Status reply from @${myHandle}`,
+            body: text.trim(),
             data: { route: '/stories', storyId },
           },
         })
         .catch(() => {});
     }
-
     await loadStories();
   };
 
   const handleDeleteStory = async (storyId: string) => {
     if (!userId) return;
-    const { error } = await supabase
-      .from('stories')
-      .delete()
-      .eq('id', storyId)
-      .eq('user_id', userId);
-    if (error) {
-      Alert.alert('Delete failed', error.message);
-      return;
-    }
+    await supabase.from('stories').delete().eq('id', storyId).eq('user_id', userId);
     await loadStories();
-  };
-
-  const openViewerAt = (idx: number) => {
-    setViewerIndex(Math.max(0, Math.min(idx, stories.length - 1)));
-    setViewerOpen(true);
   };
 
   if (loading) {
     return (
       <View style={[styles.container, styles.center]}>
-        <ActivityIndicator color={VYBE_THEME.colors.accent} size="large" />
+        <ActivityIndicator color={WA.accent} size="large" />
       </View>
     );
   }
@@ -265,199 +262,272 @@ export default function StoriesScreen() {
             setRefreshing(true);
             loadStories();
           }}
-          tintColor={VYBE_THEME.colors.accent}
+          tintColor={WA.accent}
         />
       }
     >
       <View style={styles.topBar}>
-        <View>
-          <Text style={styles.header}>Stories</Text>
-          <Text style={styles.subHeader}>24h ephemeral drops · tap any ring for full-bleed</Text>
-        </View>
-        <TouchableOpacity
-          style={styles.createPill}
-          onPress={() => setComposerOpen((v) => !v)}
-        >
-          <Ionicons name={composerOpen ? 'close' : 'add'} size={18} color="#000000" />
-          <Text style={styles.createText}>{composerOpen ? 'Close' : 'Drop'}</Text>
+        <Text style={styles.header}>Status</Text>
+        <TouchableOpacity style={styles.newBtn} onPress={() => setEditorOpen((v) => !v)}>
+          <Ionicons name={editorOpen ? 'close' : 'camera'} size={18} color="#000" />
+          <Text style={styles.newBtnText}>{editorOpen ? 'Close' : 'Add Status'}</Text>
         </TouchableOpacity>
       </View>
 
-      {/* Reply privacy selector for StoryViewer */}
-      <View style={styles.modeBar}>
-        <Text style={styles.modeLabel}>Viewer reply mode:</Text>
-        {(['public', 'private'] as const).map((mode) => {
-          const active = replyMode === mode;
-          return (
-            <TouchableOpacity
-              key={mode}
-              style={[styles.modeChip, active && styles.modeChipActive]}
-              onPress={() => setReplyMode(mode)}
-            >
-              <Text style={[styles.modeText, active && styles.modeTextActive]}>
-                {mode === 'public' ? 'Public' : 'Private DM'}
-              </Text>
-            </TouchableOpacity>
-          );
-        })}
+      <View style={styles.modeRow}>
+        {(['private', 'public'] as const).map((mode) => (
+          <TouchableOpacity
+            key={mode}
+            style={[styles.modeChip, replyMode === mode && styles.modeChipActive]}
+            onPress={() => setReplyMode(mode)}
+          >
+            <Text style={[styles.modeText, replyMode === mode && { color: '#000' }]}>
+              {mode === 'private' ? 'Private replies' : 'Public replies'}
+            </Text>
+          </TouchableOpacity>
+        ))}
       </View>
 
-      {composerOpen && (
-        <View style={styles.card}>
-          {Platform.OS === 'web' && (
-            <>
-              <input
-                ref={fileInputRef as any}
-                type="file"
-                accept="image/*"
-                style={{ display: 'none' }}
-                onChange={handleMediaPick}
+      {editorOpen && (
+        <View style={styles.editorCard}>
+          <View style={[styles.canvas, { backgroundColor: bgColor }]}>
+            {mediaUrl && mediaType === 'video' && Platform.OS === 'web' ? (
+              <video
+                src={mediaUrl}
+                controls
+                playsInline
+                style={{ width: '100%', height: '100%', objectFit: 'cover' }}
               />
-              <TouchableOpacity
-                style={styles.uploadBtn}
-                onPress={() => fileInputRef.current?.click()}
-                disabled={uploading}
-              >
-                <Ionicons name="camera-outline" size={18} color={VYBE_THEME.colors.snapYellow} />
-                <Text style={styles.uploadText}>
-                  {uploading ? 'Uploading...' : mediaUrl ? 'Story Photo Ready ✓' : 'Pick Story Photo'}
+            ) : mediaUrl ? (
+              <Image source={{ uri: mediaUrl }} style={StyleSheet.absoluteFillObject} />
+            ) : null}
+
+            {overlayText ? (
+              <View style={styles.overlayWrap} pointerEvents="none">
+                <Text
+                  style={[
+                    styles.overlayPreview,
+                    { color: textColor, fontSize: textLarge ? 26 : 17 },
+                  ]}
+                >
+                  {overlayText}
                 </Text>
+              </View>
+            ) : null}
+
+            <View style={styles.editorToolbar}>
+              <TouchableOpacity style={styles.toolCircle} onPress={() => setTextLarge((v) => !v)}>
+                <Text style={{ color: '#FFF', fontWeight: '900', fontSize: 13 }}>Aa</Text>
               </TouchableOpacity>
-            </>
+              <TouchableOpacity
+                style={styles.toolCircle}
+                onPress={() => {
+                  const idx = TEXT_COLORS.indexOf(textColor);
+                  setTextColor(TEXT_COLORS[(idx + 1) % TEXT_COLORS.length]);
+                }}
+              >
+                <Ionicons name="color-palette-outline" size={18} color={textColor} />
+              </TouchableOpacity>
+              {Platform.OS === 'web' && (
+                <>
+                  <input
+                    ref={fileInputRef as any}
+                    type="file"
+                    accept="image/*,video/*"
+                    style={{ display: 'none' }}
+                    onChange={handleMediaPick}
+                  />
+                  <TouchableOpacity
+                    style={styles.toolCircle}
+                    onPress={() => fileInputRef.current?.click()}
+                    disabled={uploading}
+                  >
+                    <Ionicons
+                      name={uploading ? 'hourglass-outline' : 'videocam-outline'}
+                      size={18}
+                      color="#FFF"
+                    />
+                  </TouchableOpacity>
+                </>
+              )}
+              {mediaUrl ? (
+                <TouchableOpacity
+                  style={styles.toolCircle}
+                  onPress={() => {
+                    setMediaUrl('');
+                    setMediaType(null);
+                  }}
+                >
+                  <Ionicons name="trash-outline" size={17} color="#EF4444" />
+                </TouchableOpacity>
+              ) : null}
+            </View>
+          </View>
+
+          {!mediaUrl && (
+            <View style={styles.swatchRow}>
+              {BG_SWATCHES.map((hex) => (
+                <TouchableOpacity
+                  key={hex}
+                  style={[
+                    styles.swatch,
+                    { backgroundColor: hex },
+                    bgColor === hex && styles.swatchActive,
+                  ]}
+                  onPress={() => setBgColor(hex)}
+                />
+              ))}
+            </View>
           )}
 
           <TextInput
             style={styles.input}
-            placeholder="Say something ephemeral..."
-            placeholderTextColor={VYBE_THEME.colors.textMuted}
-            value={textContent}
-            onChangeText={setTextContent}
+            placeholder="Type overlay text (appears on media)..."
+            placeholderTextColor={WA.muted}
+            value={overlayText}
+            onChangeText={setOverlayText}
           />
           <TextInput
             style={styles.input}
-            placeholder="Track overlay (optional)"
-            placeholderTextColor={VYBE_THEME.colors.textMuted}
+            placeholder="Add a caption..."
+            placeholderTextColor={WA.muted}
+            value={caption}
+            onChangeText={setCaption}
+          />
+          <TextInput
+            style={styles.input}
+            placeholder="Song / Audio overlay (optional)"
+            placeholderTextColor={WA.muted}
             value={musicOverlay}
             onChangeText={setMusicOverlay}
           />
+
           <TouchableOpacity style={styles.publishBtn} onPress={publishStory} disabled={posting}>
-            <Text style={styles.publishText}>{posting ? 'Dropping...' : 'Drop 24h Story'}</Text>
+            <Ionicons name="send" size={16} color="#000" />
+            <Text style={styles.publishText}>{posting ? 'Posting...' : 'Post Status'}</Text>
           </TouchableOpacity>
         </View>
       )}
 
-      {stories.length === 0 ? (
-        <View style={styles.card}>
-          <Text style={styles.emptyText}>No active stories right now. Drop the first one.</Text>
-        </View>
-      ) : (
-        stories.map((story, idx) => {
-          const author = story.profile?.username || story.profile?.display_name || 'vyber';
-          const comments = commentsByStory[story.id] || [];
-          const isMine = story.user_id === userId;
+      {stories.map((story, idx) => {
+        const author = story.profile?.username || story.profile?.display_name || 'vyber';
+        const comments = commentsByStory[story.id] || [];
+        const isMine = story.user_id === userId;
+        const vid = isVideoUrl(story.media_url);
 
-          return (
-            <View key={story.id} style={styles.card}>
-              <View style={styles.storyHeader}>
-                <TouchableOpacity style={styles.authorRow} onPress={() => openViewerAt(idx)}>
-                  <View style={styles.ring}>
-                    {story.profile?.avatar_url || story.media_url ? (
-                      <Image
-                        source={{ uri: story.profile?.avatar_url || story.media_url }}
-                        style={styles.ringImg}
-                      />
-                    ) : (
-                      <View style={styles.ringFallback}>
-                        <Text style={styles.ringInitial}>{author[0]?.toUpperCase() || 'V'}</Text>
-                      </View>
-                    )}
-                  </View>
-                  <View>
-                    <Text style={styles.author}>@{author}</Text>
-                    <Text style={styles.tapHint}>Tap to open full-bleed viewer</Text>
-                  </View>
-                </TouchableOpacity>
-
-                <View style={styles.headerActions}>
-                  {isMine ? (
-                    <TouchableOpacity onPress={() => handleDeleteStory(story.id)}>
-                      <Ionicons name="trash-outline" size={18} color="#EF4444" />
-                    </TouchableOpacity>
+        return (
+          <View key={story.id} style={styles.card}>
+            <View style={styles.storyHeader}>
+              <TouchableOpacity
+                style={styles.authorRow}
+                onPress={() => router.push(`/user/${story.user_id}`)}
+              >
+                <View style={styles.ring}>
+                  {story.profile?.avatar_url ? (
+                    <Image source={{ uri: story.profile.avatar_url }} style={styles.ringImg} />
                   ) : (
-                    <TouchableOpacity
-                      onPress={() =>
-                        setSafetyTarget({
-                          id: story.id,
-                          userId: story.user_id,
-                          label: `@${author}`,
-                        })
-                      }
-                    >
-                      <Ionicons name="ellipsis-horizontal" size={18} color={VYBE_THEME.colors.textMuted} />
-                    </TouchableOpacity>
+                    <View style={styles.ringFallback}>
+                      <Text style={styles.ringInitial}>{author[0]?.toUpperCase() || 'V'}</Text>
+                    </View>
                   )}
                 </View>
-              </View>
-
-              <TouchableOpacity activeOpacity={0.9} onPress={() => openViewerAt(idx)}>
-                {story.media_url ? (
-                  <Image source={{ uri: story.media_url }} style={styles.previewImg} />
-                ) : (
-                  <View style={styles.textBanner}>
-                    <Text style={styles.bannerText}>{story.text_content || 'Live moment'}</Text>
-                  </View>
-                )}
+                <View>
+                  <Text style={styles.author}>@{author}</Text>
+                  <Text style={styles.tapHint}>Tap name for profile · tap media to view</Text>
+                </View>
               </TouchableOpacity>
 
-              {story.text_content && story.media_url ? (
-                <Text style={styles.caption}>{story.text_content}</Text>
-              ) : null}
-              {story.music_overlay ? (
-                <Text style={styles.music}>♪ {story.music_overlay}</Text>
-              ) : null}
-
-              {/* Inline replies list */}
-              {comments.length > 0 && (
-                <View style={styles.repliesList}>
-                  {comments.map((c) => (
-                    <View key={c.id} style={styles.replyBubble}>
-                      <Text style={styles.replyAuthor}>
-                        @{c.profile?.username || 'vyber'}
-                        {c.is_private ? ' · Private' : ''}
-                      </Text>
-                      <Text style={styles.replyBody}>{c.content}</Text>
-                    </View>
-                  ))}
-                </View>
-              )}
-
-              {/* Quick inline reply */}
-              <View style={styles.replyRow}>
-                <TextInput
-                  style={styles.replyInput}
-                  placeholder={`Reply to @${author}...`}
-                  placeholderTextColor={VYBE_THEME.colors.textMuted}
-                  value={replyDrafts[story.id] || ''}
-                  onChangeText={(txt) =>
-                    setReplyDrafts((prev) => ({ ...prev, [story.id]: txt }))
-                  }
-                />
+              {isMine ? (
+                <TouchableOpacity onPress={() => handleDeleteStory(story.id)}>
+                  <Ionicons name="trash-outline" size={18} color="#EF4444" />
+                </TouchableOpacity>
+              ) : (
                 <TouchableOpacity
-                  style={styles.sendBtn}
-                  onPress={async () => {
-                    const txt = replyDrafts[story.id] || '';
-                    if (!txt.trim()) return;
-                    setReplyDrafts((prev) => ({ ...prev, [story.id]: '' }));
-                    await sendStoryReply(story.id, txt, replyMode === 'private');
+                  onPress={() =>
+                    setSafetyTarget({ id: story.id, userId: story.user_id, label: `@${author}` })
+                  }
+                >
+                  <Ionicons name="ellipsis-vertical" size={18} color={WA.muted} />
+                </TouchableOpacity>
+              )}
+            </View>
+
+            {story.media_url ? (
+              vid && Platform.OS === 'web' ? (
+                <View style={styles.mediaBox}>
+                  <video
+                    src={story.media_url}
+                    controls
+                    playsInline
+                    style={{ width: '100%', height: 240, borderRadius: 12, objectFit: 'cover' }}
+                  />
+                </View>
+              ) : (
+                <TouchableOpacity
+                  activeOpacity={0.9}
+                  onPress={() => {
+                    setViewerIndex(idx);
+                    setViewerOpen(true);
                   }}
                 >
-                  <Ionicons name="paper-plane" size={16} color="#000000" />
+                  <Image source={{ uri: story.media_url }} style={styles.previewImg} />
                 </TouchableOpacity>
+              )
+            ) : (
+              <TouchableOpacity
+                activeOpacity={0.9}
+                style={styles.textBanner}
+                onPress={() => {
+                  setViewerIndex(idx);
+                  setViewerOpen(true);
+                }}
+              >
+                <Text style={styles.bannerText}>{story.text_content || 'Live status'}</Text>
+              </TouchableOpacity>
+            )}
+
+            {story.text_content && story.media_url ? (
+              <Text style={styles.caption}>{story.text_content}</Text>
+            ) : null}
+            {story.music_overlay ? <Text style={styles.music}>♪ {story.music_overlay}</Text> : null}
+
+            {comments.length > 0 && (
+              <View style={{ gap: 6 }}>
+                {comments.map((c) => (
+                  <View key={c.id} style={styles.replyBubble}>
+                    <Text style={styles.replyAuthor}>
+                      @{c.profile?.username || 'vyber'}
+                      {c.is_private ? ' · Private' : ''}
+                    </Text>
+                    <Text style={styles.replyBody}>{c.content}</Text>
+                  </View>
+                ))}
               </View>
+            )}
+
+            <View style={styles.replyRow}>
+              <TextInput
+                style={styles.replyInput}
+                placeholder={`Reply to @${author}...`}
+                placeholderTextColor={WA.muted}
+                value={replyDrafts[story.id] || ''}
+                onChangeText={(txt) => setReplyDrafts((prev) => ({ ...prev, [story.id]: txt }))}
+              />
+              <TouchableOpacity
+                style={styles.sendBtn}
+                onPress={async () => {
+                  const txt = replyDrafts[story.id] || '';
+                  if (!txt.trim()) return;
+                  setReplyDrafts((prev) => ({ ...prev, [story.id]: '' }));
+                  await sendStoryReply(story.id, txt, replyMode === 'private');
+                }}
+              >
+                <Ionicons name="send" size={16} color="#000" />
+              </TouchableOpacity>
             </View>
-          );
-        })
-      )}
+          </View>
+        );
+      })}
 
       <StoryViewer
         visible={viewerOpen}
@@ -482,82 +552,107 @@ export default function StoriesScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: VYBE_THEME.colors.bg },
+  container: { flex: 1, backgroundColor: WA.bg },
   center: { justifyContent: 'center', alignItems: 'center' },
-  content: { padding: VYBE_THEME.spacing.screenX, paddingTop: 58, paddingBottom: 60 },
+  content: { padding: 14, paddingTop: 52, paddingBottom: 60 },
   topBar: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 12,
+    marginBottom: 10,
   },
-  header: { color: VYBE_THEME.colors.text, fontSize: 28, fontWeight: '900' },
-  subHeader: { color: VYBE_THEME.colors.textMuted, fontSize: 12 },
-  createPill: {
+  header: { color: WA.text, fontSize: 26, fontWeight: '800' },
+  newBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-    backgroundColor: VYBE_THEME.colors.snapYellow,
+    gap: 6,
+    backgroundColor: WA.accent,
     paddingHorizontal: 14,
     paddingVertical: 8,
-    borderRadius: VYBE_THEME.radii.pill,
+    borderRadius: 999,
   },
-  createText: { color: '#000000', fontWeight: '900', fontSize: 13 },
-  modeBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    marginBottom: 14,
-  },
-  modeLabel: { color: VYBE_THEME.colors.textMuted, fontSize: 12, fontWeight: '700' },
+  newBtnText: { color: '#000', fontWeight: '800', fontSize: 13 },
+  modeRow: { flexDirection: 'row', gap: 8, marginBottom: 14 },
   modeChip: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+    backgroundColor: WA.surface,
     borderWidth: 1,
-    borderColor: VYBE_THEME.colors.border,
-    backgroundColor: VYBE_THEME.colors.surface,
+    borderColor: WA.border,
   },
-  modeChipActive: { borderColor: VYBE_THEME.colors.accent, backgroundColor: '#12261B' },
-  modeText: { color: VYBE_THEME.colors.textMuted, fontSize: 12, fontWeight: '700' },
-  modeTextActive: { color: VYBE_THEME.colors.accent },
-  card: {
-    backgroundColor: VYBE_THEME.colors.surface,
-    borderRadius: VYBE_THEME.radii.card,
+  modeChipActive: { backgroundColor: WA.accent, borderColor: WA.accent },
+  modeText: { color: WA.text, fontSize: 12, fontWeight: '700' },
+  editorCard: {
+    backgroundColor: WA.surface,
+    borderRadius: 16,
     borderWidth: 1,
-    borderColor: VYBE_THEME.colors.border,
-    padding: 14,
-    marginBottom: 14,
+    borderColor: WA.border,
+    padding: 12,
     gap: 10,
+    marginBottom: 16,
   },
-  uploadBtn: {
-    flexDirection: 'row',
+  canvas: {
+    height: 280,
+    borderRadius: 14,
+    overflow: 'hidden',
+    position: 'relative',
+    justifyContent: 'center',
     alignItems: 'center',
-    gap: 8,
-    backgroundColor: VYBE_THEME.colors.bg,
-    padding: 12,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: VYBE_THEME.colors.border,
   },
-  uploadText: { color: VYBE_THEME.colors.snapYellow, fontWeight: '700', fontSize: 13 },
+  editorToolbar: {
+    position: 'absolute',
+    top: 10,
+    right: 10,
+    flexDirection: 'row',
+    gap: 8,
+  },
+  toolCircle: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: 'rgba(11, 20, 26, 0.72)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  overlayWrap: {
+    paddingHorizontal: 18,
+    paddingVertical: 8,
+    backgroundColor: 'rgba(0,0,0,0.45)',
+    borderRadius: 10,
+    maxWidth: '90%',
+  },
+  overlayPreview: { fontWeight: '800', textAlign: 'center' },
+  swatchRow: { flexDirection: 'row', gap: 10, justifyContent: 'center' },
+  swatch: { width: 26, height: 26, borderRadius: 13, borderWidth: 1, borderColor: '#374151' },
+  swatchActive: { borderWidth: 2, borderColor: '#FFFFFF' },
   input: {
-    backgroundColor: VYBE_THEME.colors.bg,
-    color: VYBE_THEME.colors.text,
+    backgroundColor: WA.surfaceAlt,
+    color: WA.text,
     borderRadius: 12,
-    borderWidth: 1,
-    borderColor: VYBE_THEME.colors.border,
-    padding: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
     fontSize: 14,
   },
   publishBtn: {
-    backgroundColor: VYBE_THEME.colors.accent,
-    padding: 13,
-    borderRadius: VYBE_THEME.radii.pill,
+    flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: WA.accent,
+    paddingVertical: 12,
+    borderRadius: 999,
   },
-  publishText: { color: '#000000', fontWeight: '900', fontSize: 14 },
-  emptyText: { color: VYBE_THEME.colors.textMuted, fontSize: 14, textAlign: 'center' },
+  publishText: { color: '#000', fontWeight: '900', fontSize: 14 },
+  card: {
+    backgroundColor: WA.surface,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: WA.border,
+    padding: 12,
+    marginBottom: 14,
+    gap: 10,
+  },
   storyHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   authorRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   ring: {
@@ -565,51 +660,53 @@ const styles = StyleSheet.create({
     height: 44,
     borderRadius: 22,
     borderWidth: 2,
-    borderColor: VYBE_THEME.colors.snapYellow,
+    borderColor: WA.accent,
     padding: 2,
-    alignItems: 'center',
-    justifyContent: 'center',
   },
   ringImg: { width: '100%', height: '100%', borderRadius: 20 },
   ringFallback: {
     width: '100%',
     height: '100%',
     borderRadius: 20,
-    backgroundColor: VYBE_THEME.colors.surfaceElevated,
+    backgroundColor: WA.surfaceAlt,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  ringInitial: { color: '#FFFFFF', fontWeight: '800', fontSize: 15 },
-  author: { color: VYBE_THEME.colors.text, fontWeight: '800', fontSize: 14 },
-  tapHint: { color: VYBE_THEME.colors.textMuted, fontSize: 11 },
-  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  previewImg: { width: '100%', height: 220, borderRadius: 14, backgroundColor: '#000' },
+  ringInitial: { color: WA.text, fontWeight: '800', fontSize: 15 },
+  author: { color: WA.text, fontWeight: '800', fontSize: 14 },
+  tapHint: { color: WA.muted, fontSize: 11 },
+  mediaBox: { width: '100%', borderRadius: 12, overflow: 'hidden' },
+  previewImg: { width: '100%', height: 240, borderRadius: 12, backgroundColor: '#000' },
   textBanner: {
     height: 150,
-    borderRadius: 14,
-    backgroundColor: '#12261B',
+    borderRadius: 12,
+    backgroundColor: '#005C4B',
     alignItems: 'center',
     justifyContent: 'center',
     padding: 18,
   },
-  bannerText: { color: '#FFFFFF', fontSize: 20, fontWeight: '900', textAlign: 'center' },
-  caption: { color: VYBE_THEME.colors.text, fontSize: 14, fontWeight: '600' },
-  music: { color: VYBE_THEME.colors.accent, fontSize: 12, fontWeight: '700' },
-  repliesList: { gap: 6 },
-  replyBubble: { backgroundColor: VYBE_THEME.colors.bg, padding: 10, borderRadius: 12 },
-  replyAuthor: { color: VYBE_THEME.colors.accent, fontSize: 11, fontWeight: '800' },
-  replyBody: { color: VYBE_THEME.colors.text, fontSize: 13, marginTop: 2 },
+  bannerText: { color: '#FFFFFF', fontSize: 20, fontWeight: '800', textAlign: 'center' },
+  caption: { color: WA.text, fontSize: 14 },
+  music: { color: WA.accent, fontSize: 12, fontWeight: '700' },
+  replyBubble: { backgroundColor: WA.surfaceAlt, padding: 9, borderRadius: 10 },
+  replyAuthor: { color: WA.accent, fontSize: 11, fontWeight: '800' },
+  replyBody: { color: WA.text, fontSize: 13, marginTop: 2 },
   replyRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
   replyInput: {
     flex: 1,
-    backgroundColor: VYBE_THEME.colors.bg,
-    color: VYBE_THEME.colors.text,
+    backgroundColor: '#2A3942',
+    color: WA.text,
     borderRadius: 999,
-    borderWidth: 1,
-    borderColor: VYBE_THEME.colors.border,
     paddingHorizontal: 14,
     paddingVertical: 10,
-    fontSize: 13,
+    fontSize: 14,
   },
-  sendBtn: { backgroundColor: VYBE_THEME.colors.accent, padding: 10, borderRadius: 999 },
+  sendBtn: {
+    backgroundColor: WA.accent,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
 });

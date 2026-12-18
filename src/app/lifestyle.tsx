@@ -70,7 +70,9 @@ export default function LifestyleScreen() {
 
   const loadFeed = useCallback(async () => {
     try {
-      const { data: { user } } = await supabase.auth.getUser();
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
       if (!user) {
         router.replace('/auth');
         return;
@@ -236,7 +238,9 @@ export default function LifestyleScreen() {
         .upload(path, file, { contentType: file.type || `image/${ext}`, upsert: true });
       if (upErr) throw upErr;
 
-      const { data: { publicUrl } } = supabase.storage.from('avatars').getPublicUrl(path);
+      const {
+        data: { publicUrl },
+      } = supabase.storage.from('avatars').getPublicUrl(path);
       setMediaUrl(publicUrl);
     } catch (err: any) {
       Alert.alert('Upload failed', err?.message || 'Try again.');
@@ -343,7 +347,7 @@ export default function LifestyleScreen() {
         />
       }
     >
-      {/* Top Bar (IG + WA utility actions) */}
+      {/* Top Bar */}
       <View style={styles.topBar}>
         <Text style={styles.brandTitle}>VYBE</Text>
         <View style={styles.topActions}>
@@ -466,7 +470,7 @@ export default function LifestyleScreen() {
             <View style={styles.cardHeader}>
               <TouchableOpacity
                 style={styles.authorRow}
-                onPress={() => router.push(`/chat/${post.user_id}`)}
+                onPress={() => router.push(`/user/${post.user_id}`)}
               >
                 {post.profile?.avatar_url ? (
                   <Image source={{ uri: post.profile.avatar_url }} style={styles.avatar} />
@@ -555,7 +559,9 @@ export default function LifestyleScreen() {
               <View style={styles.commentsBox}>
                 {postComments.map((c) => (
                   <View key={c.id} style={styles.commentRow}>
-                    <Text style={styles.commentUser}>@{c.profile?.username || 'user'}</Text>
+                    <TouchableOpacity onPress={() => router.push(`/user/${c.user_id}`)}>
+                      <Text style={styles.commentUser}>@{c.profile?.username || 'user'}</Text>
+                    </TouchableOpacity>
                     <Text style={styles.commentText}>{c.content}</Text>
                   </View>
                 ))}
