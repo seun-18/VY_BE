@@ -13,6 +13,7 @@ import {
 import { router } from 'expo-router';
 import * as Linking from 'expo-linking';
 import * as WebBrowser from 'expo-web-browser';
+import { Ionicons, FontAwesome } from '@expo/vector-icons';
 import { supabase } from '../../lib/supabase';
 
 const SPOTIFY_SCOPES =
@@ -36,7 +37,10 @@ export default function AuthScreen() {
       const options =
         provider === 'spotify'
           ? { redirectTo, scopes: SPOTIFY_SCOPES }
-          : { redirectTo };
+          : {
+              redirectTo,
+              queryParams: { prompt: 'select_account' },
+            };
 
       if (Platform.OS === 'web') {
         const { error } = await supabase.auth.signInWithOAuth({ provider, options });
@@ -57,7 +61,11 @@ export default function AuthScreen() {
         }
       }
     } catch (err: any) {
-      Alert.alert('OAuth Error', err?.message || 'Authentication failed.');
+      console.error(`${provider} OAuth error:`, err);
+      Alert.alert(
+        `${provider === 'google' ? 'Google' : 'Spotify'} Sign-In Error`,
+        err?.message || 'Authentication failed. Check Supabase & provider redirect URIs.'
+      );
     } finally {
       setLoading(false);
     }
@@ -117,7 +125,10 @@ export default function AuthScreen() {
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
-      <Text style={styles.brand}>VYBE</Text>
+      <View style={styles.brandRow}>
+        <Ionicons name="radio" size={32} color="#1DB954" />
+        <Text style={styles.brand}>VYBE</Text>
+      </View>
       <Text style={styles.subtitle}>
         Register with Google or Spotify, verify, then set your vibe.
       </Text>
@@ -127,6 +138,7 @@ export default function AuthScreen() {
         onPress={() => handleOAuth('google')}
         disabled={loading}
       >
+        <FontAwesome name="google" size={18} color="#0D0D0F" />
         <Text style={styles.googleText}>Continue with Google</Text>
       </TouchableOpacity>
 
@@ -135,6 +147,7 @@ export default function AuthScreen() {
         onPress={() => handleOAuth('spotify')}
         disabled={loading}
       >
+        <FontAwesome name="spotify" size={20} color="#000000" />
         <Text style={styles.spotifyText}>Continue with Spotify</Text>
       </TouchableOpacity>
 
@@ -149,43 +162,69 @@ export default function AuthScreen() {
           style={[styles.modeBtn, mode === 'login' && styles.modeBtnActive]}
           onPress={() => setMode('login')}
         >
-          <Text style={[styles.modeText, mode === 'login' && styles.modeTextActive]}>Log In</Text>
+          <Ionicons
+            name="log-in-outline"
+            size={16}
+            color={mode === 'login' ? '#FFFFFF' : '#A1A1AA'}
+          />
+          <Text style={[styles.modeText, mode === 'login' && styles.modeTextActive]}>
+            Log In
+          </Text>
         </TouchableOpacity>
         <TouchableOpacity
           style={[styles.modeBtn, mode === 'register' && styles.modeBtnActive]}
           onPress={() => setMode('register')}
         >
+          <Ionicons
+            name="person-add-outline"
+            size={16}
+            color={mode === 'register' ? '#FFFFFF' : '#A1A1AA'}
+          />
           <Text style={[styles.modeText, mode === 'register' && styles.modeTextActive]}>
             Register
           </Text>
         </TouchableOpacity>
       </View>
 
-      <TextInput
-        style={styles.input}
-        placeholder="Email address"
-        placeholderTextColor="#71717A"
-        autoCapitalize="none"
-        keyboardType="email-address"
-        value={email}
-        onChangeText={setEmail}
-      />
-      <TextInput
-        style={styles.input}
-        placeholder="Password"
-        placeholderTextColor="#71717A"
-        secureTextEntry
-        value={password}
-        onChangeText={setPassword}
-      />
+      <View style={styles.inputWrap}>
+        <Ionicons name="mail-outline" size={18} color="#71717A" />
+        <TextInput
+          style={styles.input}
+          placeholder="Email address"
+          placeholderTextColor="#71717A"
+          autoCapitalize="none"
+          keyboardType="email-address"
+          value={email}
+          onChangeText={setEmail}
+        />
+      </View>
+
+      <View style={styles.inputWrap}>
+        <Ionicons name="lock-closed-outline" size={18} color="#71717A" />
+        <TextInput
+          style={styles.input}
+          placeholder="Password"
+          placeholderTextColor="#71717A"
+          secureTextEntry
+          value={password}
+          onChangeText={setPassword}
+        />
+      </View>
 
       <TouchableOpacity style={styles.submitBtn} onPress={handleEmailSubmit} disabled={loading}>
         {loading ? (
           <ActivityIndicator color="#000000" />
         ) : (
-          <Text style={styles.submitText}>
-            {mode === 'login' ? 'Log In' : 'Create Account & Verify'}
-          </Text>
+          <>
+            <Ionicons
+              name={mode === 'login' ? 'arrow-forward-circle' : 'checkmark-circle'}
+              size={20}
+              color="#000000"
+            />
+            <Text style={styles.submitText}>
+              {mode === 'login' ? 'Log In' : 'Create Account & Verify'}
+            </Text>
+          </>
         )}
       </TouchableOpacity>
     </ScrollView>
@@ -195,21 +234,28 @@ export default function AuthScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#0D0D0F' },
   content: { padding: 24, paddingTop: 72, paddingBottom: 48 },
+  brandRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   brand: { color: '#1DB954', fontSize: 38, fontWeight: '900', letterSpacing: 1 },
-  subtitle: { color: '#A1A1AA', fontSize: 14, marginTop: 6, marginBottom: 24, lineHeight: 20 },
+  subtitle: { color: '#A1A1AA', fontSize: 14, marginTop: 8, marginBottom: 24, lineHeight: 20 },
   googleBtn: {
+    flexDirection: 'row',
+    gap: 10,
     backgroundColor: '#FFFFFF',
     padding: 15,
     borderRadius: 28,
     alignItems: 'center',
+    justifyContent: 'center',
     marginBottom: 12,
   },
   googleText: { color: '#0D0D0F', fontWeight: '800', fontSize: 15 },
   spotifyBtn: {
+    flexDirection: 'row',
+    gap: 10,
     backgroundColor: '#1DB954',
     padding: 15,
     borderRadius: 28,
     alignItems: 'center',
+    justifyContent: 'center',
   },
   spotifyText: { color: '#000000', fontWeight: '800', fontSize: 15 },
   dividerRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginVertical: 24 },
@@ -224,25 +270,43 @@ const styles = StyleSheet.create({
     borderColor: '#27272A',
     marginBottom: 14,
   },
-  modeBtn: { flex: 1, paddingVertical: 10, borderRadius: 10, alignItems: 'center' },
+  modeBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    gap: 6,
+    paddingVertical: 10,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   modeBtnActive: { backgroundColor: '#27272A' },
   modeText: { color: '#A1A1AA', fontWeight: '700' },
   modeTextActive: { color: '#FFFFFF' },
-  input: {
+  inputWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
     backgroundColor: '#18181B',
-    color: '#FFFFFF',
-    padding: 14,
+    paddingHorizontal: 14,
     borderRadius: 12,
     borderWidth: 1,
     borderColor: '#27272A',
     marginBottom: 12,
+  },
+  input: {
+    flex: 1,
+    color: '#FFFFFF',
+    paddingVertical: 14,
     fontSize: 15,
   },
   submitBtn: {
+    flexDirection: 'row',
+    gap: 8,
     backgroundColor: '#1DB954',
     padding: 15,
     borderRadius: 28,
     alignItems: 'center',
+    justifyContent: 'center',
     marginTop: 4,
   },
   submitText: { color: '#000000', fontWeight: '800', fontSize: 15 },

@@ -24,6 +24,35 @@ export default function RootLayout() {
             fontWeight: '600',
           },
 
+          <Tabs.Screen
+  name="matches"
+  options={{
+    title: 'Matches',
+    tabBarIcon: ({ color, size }) => <Ionicons name="heart-outline" size={size} color={color} />,
+  }}
+/>
+<Tabs.Screen
+  name="explore"
+  options={{
+    title: 'Explore',
+    tabBarIcon: ({ color, size }) => <Ionicons name="compass-outline" size={size} color={color} />,
+  }}
+/>
+<Tabs.Screen
+  name="lifestyle"
+  options={{
+    title: 'Lifestyle',
+    tabBarIcon: ({ color, size }) => <Ionicons name="sparkles-outline" size={size} color={color} />,
+  }}
+/>
+<Tabs.Screen
+  name="profile"
+  options={{
+    title: 'Profile',
+    tabBarIcon: ({ color, size }) => <Ionicons name="person-circle-outline" size={size} color={color} />,
+  }}
+/>
+
         }}
       >
         {/* Hidden from bottom tab bar */}
