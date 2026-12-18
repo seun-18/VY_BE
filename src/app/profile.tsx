@@ -126,28 +126,41 @@ export default function ProfileScreen() {
       if (!file || !userId) return;
 
       setUploadingAvatar(true);
-      const fileExt = file.name.split('.').pop();
-      const filePath = `${userId}/avatar.${fileExt}`;
+      const fileExt = file.name.split('.').pop()?.toLowerCase() || 'jpeg';
+      const filePath = `${userId}/avatar-${Date.now()}.${fileExt}`;
 
+      // 1. Delete any previously uploaded avatars for this user
+      const { data: existingFiles } = await supabase.storage
+        .from('avatars')
+        .list(userId);
+
+      if (existingFiles && existingFiles.length > 0) {
+        const filesToDelete = existingFiles.map((f) => `${userId}/${f.name}`);
+        await supabase.storage.from('avatars').remove(filesToDelete);
+      }
+
+      // 2. Upload the new avatar
       const { error: uploadError } = await supabase.storage
         .from('avatars')
-        .upload(filePath, file, { upsert: true });
+        .upload(filePath, file, {
+          contentType: file.type || `image/${fileExt}`,
+          upsert: true,
+        });
 
       if (uploadError) throw uploadError;
 
+      // 3. Get public URL and save to profiles table
       const { data: { publicUrl } } = supabase.storage
         .from('avatars')
         .getPublicUrl(filePath);
 
-      const cacheBustedUrl = `${publicUrl}?t=${Date.now()}`;
-
       const { error: updateError } = await supabase
         .from('profiles')
-        .update({ avatar_url: cacheBustedUrl, updated_at: new Date().toISOString() })
+        .update({ avatar_url: publicUrl, updated_at: new Date().toISOString() })
         .eq('id', userId);
 
       if (updateError) throw updateError;
-      setAvatarUrl(cacheBustedUrl);
+      setAvatarUrl(publicUrl);
       Alert.alert('Updated', 'Profile picture saved!');
     } catch (err: any) {
       Alert.alert('Upload Failed', err.message);
@@ -155,7 +168,7 @@ export default function ProfileScreen() {
       setUploadingAvatar(false);
     }
   };
-
+  
   const handleSpotifySync = async () => {
     setSyncing(true);
     try {
