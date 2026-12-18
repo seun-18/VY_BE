@@ -1,118 +1,207 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useCallback } from 'react';
 import {
   View,
   Text,
   TextInput,
   TouchableOpacity,
-  FlatList,
+  ScrollView,
   StyleSheet,
-  KeyboardAvoidingView,
-  Platform,
+  ActivityIndicator,
+  Alert,
 } from 'react-native';
 import { useLocalSearchParams, router } from 'expo-router';
 import { supabase } from '../../../lib/supabase';
 
-interface Message {
-  id: string;
-  sender_id: string;
-  content: string;
-  created_at: string;
-}
-
 export default function ChatScreen() {
-  const { id, name } = useLocalSearchParams<{ id: string; name?: string }>();
+  const { id: otherUserId } = useLocalSearchParams<{ id: string }>();
+  const [loading, setLoading] = useState(true);
   const [userId, setUserId] = useState<string | null>(null);
-  const [messages, setMessages] = useState<Message[]>([]);
-  const [text, setText] = useState('');
+  const [otherProfile, setOtherProfile] = useState<any>(null);
+  const [request, setRequest] = useState<any>(null);
+  const [messages, setMessages] = useState<any[]>([]);
+  const [draft, setDraft] = useState('');
+  const [sending, setSending] = useState(false);
+
+  const loadChat = useCallback(async () => {
+    if (!otherUserId) return;
+    try {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) {
+        router.replace('/auth');
+        return;
+      }
+      setUserId(user.id);
+
+      const [{ data: profile }, { data: reqRows }] = await Promise.all([
+        supabase.from('profiles').select('*').eq('id', otherUserId).single(),
+        supabase
+          .from('connection_requests')
+          .select('*')
+          .or(
+            `and(sender_id.eq.${user.id},receiver_id.eq.${otherUserId}),and(sender_id.eq.${otherUserId},receiver_id.eq.${user.id})`
+          )
+          .limit(1),
+      ]);
+
+      const activeRequest = reqRows?.[0] || null;
+      setOtherProfile(profile);
+      setRequest(activeRequest);
+
+      if (activeRequest) {
+        const { data: msgRows, error: msgErr } = await supabase
+          .from('messages')
+          .select('*')
+          .eq('request_id', activeRequest.id)
+          .order('created_at', { ascending: true });
+
+        if (msgErr) throw msgErr;
+        setMessages(msgRows || []);
+      } else {
+        setMessages([]);
+      }
+    } catch (err: any) {
+      Alert.alert('Chat Error', err.message);
+    } finally {
+      setLoading(false);
+    }
+  }, [otherUserId]);
 
   useEffect(() => {
-    supabase.auth.getUser().then(({ data: { user } }) => {
-      if (user) setUserId(user.id);
-    });
-    loadMessages();
+    loadChat();
+  }, [loadChat]);
 
-    const channel = supabase
-      .channel(`chat-${id}`)
-      .on(
-        'postgres_changes',
-        { event: 'INSERT', schema: 'public', table: 'messages', filter: `request_id=eq.${id}` },
-        (payload) => {
-          setMessages((prev) => [...prev, payload.new as Message]);
-        }
-      )
-      .subscribe();
+  const handleSend = async () => {
+    if (!userId || !otherUserId) return;
+    const text = draft.trim();
+    if (!text) return;
 
-    return () => {
-      supabase.removeChannel(channel);
-    };
-  }, [id]);
-
-  const loadMessages = async () => {
-    const { data, error } = await supabase
-      .from('messages')
-      .select('*')
-      .eq('request_id', id)
-      .order('created_at', { ascending: true });
-
-    if (!error && data) setMessages(data);
+    setSending(true);
+    try {
+      if (!request) {
+        // One-message connection rule: send initial request
+        const { error } = await supabase.from('connection_requests').insert({
+          sender_id: userId,
+          receiver_id: otherUserId,
+          first_message: text,
+          status: 'pending',
+        });
+        if (error) throw error;
+      } else if (request.status === 'accepted') {
+        const { error } = await supabase.from('messages').insert({
+          request_id: request.id,
+          sender_id: userId,
+          content: text,
+        });
+        if (error) throw error;
+      }
+      setDraft('');
+      await loadChat();
+    } catch (err: any) {
+      Alert.alert('Send Failed', err.message);
+    } finally {
+      setSending(false);
+    }
   };
 
-  const sendMessage = async () => {
-    if (!text.trim() || !userId) return;
-    const content = text.trim();
-    setText('');
+  const handleRespond = async (status: 'accepted' | 'declined') => {
+    if (!request) return;
+    try {
+      const { error } = await supabase
+        .from('connection_requests')
+        .update({ status })
+        .eq('id', request.id);
+      if (error) throw error;
 
-    const { error } = await supabase.from('messages').insert({
-      request_id: id,
-      sender_id: userId,
-      content,
-    });
-
-    if (error) console.error('Send error:', error);
+      if (status === 'accepted') {
+        const { error: msgErr } = await supabase.from('messages').insert({
+          request_id: request.id,
+          sender_id: request.sender_id,
+          content: request.first_message,
+        });
+        if (msgErr) throw msgErr;
+      }
+      await loadChat();
+    } catch (err: any) {
+      Alert.alert('Error', err.message);
+    }
   };
+
+  if (loading) {
+    return (
+      <View style={[styles.container, { justifyContent: 'center', alignItems: 'center' }]}>
+        <ActivityIndicator color="#1DB954" size="large" />
+      </View>
+    );
+  }
+
+  const isReceiverPending = request?.status === 'pending' && request?.receiver_id === userId;
+  const isAccepted = request?.status === 'accepted';
 
   return (
-    <KeyboardAvoidingView
-      style={styles.container}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-    >
+    <View style={styles.container}>
       <View style={styles.header}>
         <TouchableOpacity onPress={() => router.back()}>
           <Text style={styles.backText}>← Back</Text>
         </TouchableOpacity>
-        <Text style={styles.title}>{name || 'Chat'}</Text>
-        <View style={{ width: 50 }} />
+        <Text style={styles.title}>
+          {otherProfile?.display_name || otherProfile?.username || 'Chat'}
+        </Text>
       </View>
 
-      <FlatList
-        data={messages}
-        keyExtractor={(item) => item.id}
-        contentContainerStyle={{ padding: 16, gap: 10 }}
-        renderItem={({ item }) => {
-          const isMe = item.sender_id === userId;
-          return (
-            <View style={[styles.bubble, isMe ? styles.myBubble : styles.theirBubble]}>
-              <Text style={[styles.bubbleText, isMe && { color: '#000000' }]}>
-                {item.content}
+      <ScrollView style={styles.messages} contentContainerStyle={{ padding: 16 }}>
+        {request?.status === 'pending' && (
+          <View style={styles.requestCard}>
+            <Text style={styles.requestLabel}>
+              {isReceiverPending ? 'Connection Request' : 'Waiting for mutual accept'}
+            </Text>
+            <Text style={styles.requestBody}>“{request.first_message}”</Text>
+
+            {isReceiverPending ? (
+              <View style={styles.row}>
+                <TouchableOpacity style={styles.acceptBtn} onPress={() => handleRespond('accepted')}>
+                  <Text style={styles.acceptText}>Accept</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={styles.declineBtn} onPress={() => handleRespond('declined')}>
+                  <Text style={styles.declineText}>Decline</Text>
+                </TouchableOpacity>
+              </View>
+            ) : (
+              <Text style={styles.hint}>
+                One-message rule active: you can send more messages once they accept.
               </Text>
+            )}
+          </View>
+        )}
+
+        {request?.status === 'declined' && (
+          <Text style={styles.hint}>This connection request was declined.</Text>
+        )}
+
+        {messages.map((m) => {
+          const mine = m.sender_id === userId;
+          return (
+            <View key={m.id} style={[styles.bubble, mine ? styles.bubbleMine : styles.bubbleOther]}>
+              <Text style={styles.bubbleText}>{m.content}</Text>
             </View>
           );
-        }}
-      />
+        })}
+      </ScrollView>
 
-      <View style={styles.inputRow}>
-        <TextInput
-          style={styles.input}
-          value={text}
-          onChangeText={setText}
-          placeholder="Send a message..."
-          placeholderTextColor="#71717A"
-        />
-        <TouchableOpacity style={styles.sendButton} onPress={sendMessage}>
-          <Text style={styles.sendText}>Send</Text>
-        </TouchableOpacity>
-      </View>
-    </KeyboardAvoidingView>
+      {(!request || isAccepted) && (
+        <View style={styles.composer}>
+          <TextInput
+            style={styles.input}
+            value={draft}
+            onChangeText={setDraft}
+            placeholder={!request ? 'Send your 1 intro message...' : 'Message...'}
+            placeholderTextColor="#71717A"
+          />
+          <TouchableOpacity style={styles.sendBtn} onPress={handleSend} disabled={sending}>
+            <Text style={styles.sendText}>{sending ? '...' : 'Send'}</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+    </View>
   );
 }
 
@@ -121,40 +210,54 @@ const styles = StyleSheet.create({
   header: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
+    gap: 14,
     paddingTop: 56,
+    paddingHorizontal: 20,
     paddingBottom: 14,
-    paddingHorizontal: 16,
     borderBottomWidth: 1,
     borderBottomColor: '#27272A',
   },
-  backText: { color: '#1DB954', fontSize: 15, fontWeight: '600' },
-  title: { color: '#FFFFFF', fontSize: 17, fontWeight: '700' },
-  bubble: { maxWidth: '78%', paddingVertical: 10, paddingHorizontal: 14, borderRadius: 18 },
-  myBubble: { alignSelf: 'flex-end', backgroundColor: '#1DB954' },
-  theirBubble: { alignSelf: 'flex-start', backgroundColor: '#27272A' },
-  bubbleText: { color: '#FFFFFF', fontSize: 15 },
-  inputRow: {
+  backText: { color: '#1DB954', fontSize: 15, fontWeight: '700' },
+  title: { color: '#FFFFFF', fontSize: 18, fontWeight: '700' },
+  messages: { flex: 1 },
+  requestCard: {
+    backgroundColor: '#18181B',
+    borderWidth: 1,
+    borderColor: '#27272A',
+    borderRadius: 14,
+    padding: 16,
+    marginBottom: 16,
+  },
+  requestLabel: { color: '#1DB954', fontSize: 12, fontWeight: '700', marginBottom: 6 },
+  requestBody: { color: '#FFFFFF', fontSize: 15, marginBottom: 12 },
+  row: { flexDirection: 'row', gap: 10 },
+  acceptBtn: { backgroundColor: '#1DB954', paddingVertical: 10, paddingHorizontal: 18, borderRadius: 20 },
+  acceptText: { color: '#000000', fontWeight: '700' },
+  declineBtn: { borderWidth: 1, borderColor: '#EF4444', paddingVertical: 10, paddingHorizontal: 18, borderRadius: 20 },
+  declineText: { color: '#EF4444', fontWeight: '700' },
+  hint: { color: '#A1A1AA', fontSize: 13 },
+  bubble: { maxWidth: '80%', padding: 12, borderRadius: 14, marginBottom: 10 },
+  bubbleMine: { alignSelf: 'flex-end', backgroundColor: '#1DB954' },
+  bubbleOther: { alignSelf: 'flex-start', backgroundColor: '#18181B', borderWidth: 1, borderColor: '#27272A' },
+  bubbleText: { color: '#FFFFFF', fontSize: 14 },
+  composer: {
     flexDirection: 'row',
-    padding: 12,
+    gap: 10,
+    padding: 14,
     borderTopWidth: 1,
     borderTopColor: '#27272A',
-    gap: 8,
+    backgroundColor: '#0D0D0F',
   },
   input: {
     flex: 1,
     backgroundColor: '#18181B',
     color: '#FFFFFF',
-    borderRadius: 24,
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    fontSize: 15,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: '#27272A',
   },
-  sendButton: {
-    backgroundColor: '#1DB954',
-    borderRadius: 24,
-    paddingHorizontal: 18,
-    justifyContent: 'center',
-  },
+  sendBtn: { backgroundColor: '#1DB954', paddingHorizontal: 18, borderRadius: 20, justifyContent: 'center' },
   sendText: { color: '#000000', fontWeight: '700' },
 });

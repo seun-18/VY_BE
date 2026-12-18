@@ -14,6 +14,19 @@ import {
 import { router } from 'expo-router';
 import { supabase } from '../../lib/supabase';
 
+const INTEREST_OPTIONS = [
+  'Afrobeats', 'Amapiano', 'Hip-Hop', 'R&B', 'Gaming', 'Anime',
+  'Tech', 'Film', 'Fitness', 'Football', 'Art', 'Fashion',
+];
+
+const VIBE_OPTIONS = [
+  'Chill', 'Night Owl', 'Hype', 'Deep Talks', 'Creative', 'Competitive', 'Low-Key',
+];
+
+const GAME_OPTIONS = [
+  'Call of Duty', 'Free Fire', 'GTA V', 'Minecraft', 'eFootball', 'Valorant',
+];
+
 export default function ProfileScreen() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -28,9 +41,11 @@ export default function ProfileScreen() {
   const [bio, setBio] = useState('');
   const [signals, setSignals] = useState<any[]>([]);
 
-  // Poll state
-  const [polls, setPolls] = useState<any[]>([]);
-  const [pollVotes, setPollVotes] = useState<any[]>([]);
+  const [interests, setInterests] = useState<string[]>([]);
+  const [vibeTags, setVibeTags] = useState<string[]>([]);
+  const [gameTags, setGameTags] = useState<string[]>([]);
+
+  // Poll creation state
   const [newPollQuestion, setNewPollQuestion] = useState('');
   const [newPollOptions, setNewPollOptions] = useState(['', '']);
   const [creatingPoll, setCreatingPoll] = useState(false);
@@ -92,16 +107,9 @@ export default function ProfileScreen() {
         false;
       setSpotifyConnected(isLinked);
 
-      const [
-        { data: profile },
-        { data: userSignals },
-        { data: userPolls },
-        { data: votes },
-      ] = await Promise.all([
+      const [{ data: profile }, { data: userSignals }] = await Promise.all([
         supabase.from('profiles').select('*').eq('id', user.id).single(),
         supabase.from('user_vybe_signals').select('*').eq('user_id', user.id).limit(10),
-        supabase.from('polls').select('*').eq('user_id', user.id).order('created_at', { ascending: false }),
-        supabase.from('poll_votes').select('*'),
       ]);
 
       if (profile) {
@@ -109,15 +117,29 @@ export default function ProfileScreen() {
         setUsername(profile.username || '');
         setBio(profile.bio || '');
         setAvatarUrl(profile.avatar_url || '');
+        setInterests((profile.interests || []).map((t: string) => t.toLowerCase()));
+        setVibeTags((profile.vibe_tags || []).map((t: string) => t.toLowerCase()));
+        setGameTags((profile.game_tags || []).map((t: string) => t.toLowerCase()));
       }
       if (userSignals) setSignals(userSignals);
-      if (userPolls) setPolls(userPolls);
-      if (votes) setPollVotes(votes);
     } catch (err: any) {
       Alert.alert('Error loading profile', err.message);
     } finally {
       setLoading(false);
     }
+  };
+
+  const toggleTag = (
+    value: string,
+    list: string[],
+    setter: React.Dispatch<React.SetStateAction<string[]>>
+  ) => {
+    const normalized = value.toLowerCase();
+    setter(
+      list.includes(normalized)
+        ? list.filter((item) => item !== normalized)
+        : [...list, normalized]
+    );
   };
 
   const handleAvatarUpload = async (event: any) => {
@@ -129,7 +151,7 @@ export default function ProfileScreen() {
       const fileExt = file.name.split('.').pop()?.toLowerCase() || 'jpeg';
       const filePath = `${userId}/avatar-${Date.now()}.${fileExt}`;
 
-      // 1. Delete any previously uploaded avatars for this user
+      // Delete previous avatar files for this user
       const { data: existingFiles } = await supabase.storage
         .from('avatars')
         .list(userId);
@@ -139,7 +161,6 @@ export default function ProfileScreen() {
         await supabase.storage.from('avatars').remove(filesToDelete);
       }
 
-      // 2. Upload the new avatar
       const { error: uploadError } = await supabase.storage
         .from('avatars')
         .upload(filePath, file, {
@@ -149,7 +170,6 @@ export default function ProfileScreen() {
 
       if (uploadError) throw uploadError;
 
-      // 3. Get public URL and save to profiles table
       const { data: { publicUrl } } = supabase.storage
         .from('avatars')
         .getPublicUrl(filePath);
@@ -168,7 +188,7 @@ export default function ProfileScreen() {
       setUploadingAvatar(false);
     }
   };
-  
+
   const handleSpotifySync = async () => {
     setSyncing(true);
     try {
@@ -190,7 +210,6 @@ export default function ProfileScreen() {
         console.warn('Spotify token rejected or expired — re-authenticating...');
       }
 
-      // Link Spotify to the current account so two accounts can't share the same Spotify
       const redirectTo =
         typeof window !== 'undefined'
           ? `${window.location.origin}/profile`
@@ -205,7 +224,6 @@ export default function ProfileScreen() {
       });
 
       if (error) {
-        // Fallback if manual linking is disabled in Supabase Auth settings
         const { error: oauthErr } = await supabase.auth.signInWithOAuth({
           provider: 'spotify',
           options: {
@@ -236,6 +254,9 @@ export default function ProfileScreen() {
           display_name: displayName.trim(),
           username: cleanedUsername,
           bio: bio.trim(),
+          interests,
+          vibe_tags: vibeTags,
+          game_tags: gameTags,
           updated_at: new Date().toISOString(),
         })
         .eq('id', userId);
@@ -247,7 +268,7 @@ export default function ProfileScreen() {
         }
         throw error;
       }
-      Alert.alert('Saved', 'Your VYBE profile is updated!');
+      Alert.alert('Saved', 'Your VYBE profile & match tags are updated!');
     } catch (err: any) {
       Alert.alert('Save Error', err.message);
     } finally {
@@ -276,7 +297,7 @@ export default function ProfileScreen() {
       if (error) throw error;
       setNewPollQuestion('');
       setNewPollOptions(['', '']);
-      await loadProfile();
+      Alert.alert('Posted!', 'Your poll is now live on Explore.');
     } catch (err: any) {
       Alert.alert('Poll Error', err.message);
     } finally {
@@ -284,32 +305,38 @@ export default function ProfileScreen() {
     }
   };
 
-  const handleVote = async (pollId: string, optionIndex: number) => {
-    if (!userId) return;
-    try {
-      const { error } = await supabase.from('poll_votes').insert({
-        poll_id: pollId,
-        user_id: userId,
-        option_index: optionIndex,
-      });
-
-      if (error) {
-        if (error.code === '23505') {
-          Alert.alert('Already voted', 'You already voted on this poll.');
-          return;
-        }
-        throw error;
-      }
-      await loadProfile();
-    } catch (err: any) {
-      Alert.alert('Vote Error', err.message);
-    }
-  };
-
   const handleSignOut = async () => {
     await supabase.auth.signOut();
     router.replace('/auth');
   };
+
+  const renderTagSection = (
+    title: string,
+    options: string[],
+    selected: string[],
+    setter: React.Dispatch<React.SetStateAction<string[]>>
+  ) => (
+    <View style={{ marginBottom: 18 }}>
+      <Text style={styles.label}>{title}</Text>
+      <View style={styles.tagsWrap}>
+        {options.map((opt) => {
+          const key = opt.toLowerCase();
+          const active = selected.includes(key);
+          return (
+            <TouchableOpacity
+              key={opt}
+              onPress={() => toggleTag(opt, selected, setter)}
+              style={[styles.tag, active && styles.tagActive]}
+            >
+              <Text style={[styles.tagText, active && styles.tagTextActive]}>
+                {opt}
+              </Text>
+            </TouchableOpacity>
+          );
+        })}
+      </View>
+    </View>
+  );
 
   if (loading) {
     return (
@@ -323,7 +350,6 @@ export default function ProfileScreen() {
     <ScrollView style={styles.container} contentContainerStyle={{ padding: 24, paddingTop: 60 }}>
       <Text style={styles.header}>Your Profile</Text>
 
-      {/* Avatar Section */}
       <View style={styles.avatarRow}>
         {avatarUrl ? (
           <Image source={{ uri: avatarUrl }} style={styles.avatar} />
@@ -386,11 +412,14 @@ export default function ProfileScreen() {
         placeholderTextColor="#71717A"
       />
 
+      {renderTagSection('Interests (35% weight)', INTEREST_OPTIONS, interests, setInterests)}
+      {renderTagSection('Vibe / Personality (25% weight)', VIBE_OPTIONS, vibeTags, setVibeTags)}
+      {renderTagSection('Games & Apps (40% weight w/ Spotify)', GAME_OPTIONS, gameTags, setGameTags)}
+
       <TouchableOpacity style={styles.saveButton} onPress={saveProfile} disabled={saving}>
         <Text style={styles.saveButtonText}>{saving ? 'Saving...' : 'Save Profile'}</Text>
       </TouchableOpacity>
 
-      {/* Spotify Taste */}
       <Text style={styles.sectionTitle}>Your Synced Taste ({signals.length})</Text>
       <View style={styles.tagsWrap}>
         {signals.length === 0 ? (
@@ -429,8 +458,7 @@ export default function ProfileScreen() {
         </Text>
       </TouchableOpacity>
 
-      {/* Polls Section */}
-      <Text style={styles.sectionTitle}>Create a Poll</Text>
+      <Text style={styles.sectionTitle}>Create a Poll (Posts to Explore)</Text>
       <View style={styles.pollCard}>
         <TextInput
           style={styles.input}
@@ -472,37 +500,6 @@ export default function ProfileScreen() {
         </TouchableOpacity>
       </View>
 
-      {polls.length > 0 && (
-        <>
-          <Text style={styles.sectionTitle}>Your Polls ({polls.length})</Text>
-          {polls.map((poll) => {
-            const votesForPoll = pollVotes.filter((v) => v.poll_id === poll.id);
-            const totalVotes = votesForPoll.length;
-            return (
-              <View key={poll.id} style={styles.pollCard}>
-                <Text style={styles.pollQuestion}>{poll.question}</Text>
-                {(poll.options as string[]).map((opt: string, idx: number) => {
-                  const optVotes = votesForPoll.filter((v) => v.option_index === idx).length;
-                  const pct = totalVotes > 0 ? Math.round((optVotes / totalVotes) * 100) : 0;
-                  return (
-                    <TouchableOpacity
-                      key={idx}
-                      style={styles.pollOptionBtn}
-                      onPress={() => handleVote(poll.id, idx)}
-                    >
-                      <Text style={styles.pollOptionText}>{opt}</Text>
-                      <Text style={styles.pollOptionPct}>
-                        {pct}% ({optVotes})
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-            );
-          })}
-        </>
-      )}
-
       <TouchableOpacity style={styles.logoutButton} onPress={handleSignOut}>
         <Text style={styles.logoutText}>Log Out</Text>
       </TouchableOpacity>
@@ -514,7 +511,7 @@ const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#0D0D0F' },
   header: { fontSize: 28, fontWeight: '800', color: '#FFFFFF', marginBottom: 24 },
   avatarRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 24, gap: 16 },
-  avatar: { width: 72, height: 72, borderRadius: 36 },
+  avatar: { width: 72, height: 72, borderRadius: 36, backgroundColor: '#27272A' },
   avatarPlaceholder: {
     backgroundColor: '#27272A',
     justifyContent: 'center',
@@ -530,7 +527,7 @@ const styles = StyleSheet.create({
     borderColor: '#27272A',
   },
   uploadButtonText: { color: '#FFFFFF', fontSize: 13, fontWeight: '600' },
-  label: { color: '#A1A1AA', fontSize: 13, marginBottom: 6, fontWeight: '600' },
+  label: { color: '#A1A1AA', fontSize: 13, marginBottom: 8, fontWeight: '600' },
   input: {
     backgroundColor: '#18181B',
     color: '#FFFFFF',
@@ -552,7 +549,9 @@ const styles = StyleSheet.create({
   sectionTitle: { color: '#FFFFFF', fontSize: 18, fontWeight: '700', marginTop: 32, marginBottom: 12 },
   tagsWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   tag: { backgroundColor: '#27272A', paddingVertical: 8, paddingHorizontal: 14, borderRadius: 20 },
+  tagActive: { backgroundColor: '#1DB954' },
   tagText: { color: '#FFFFFF', fontSize: 13, fontWeight: '500' },
+  tagTextActive: { color: '#000000', fontWeight: '700' },
   emptyText: { color: '#71717A', fontSize: 14 },
   spotifyButton: {
     backgroundColor: '#1DB954',
@@ -570,17 +569,6 @@ const styles = StyleSheet.create({
     borderColor: '#27272A',
     marginBottom: 12,
   },
-  pollQuestion: { color: '#FFFFFF', fontSize: 15, fontWeight: '700', marginBottom: 10 },
-  pollOptionBtn: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    backgroundColor: '#27272A',
-    padding: 12,
-    borderRadius: 10,
-    marginBottom: 8,
-  },
-  pollOptionText: { color: '#FFFFFF', fontSize: 14, fontWeight: '500' },
-  pollOptionPct: { color: '#1DB954', fontSize: 13, fontWeight: '600' },
   logoutButton: {
     marginTop: 32,
     padding: 16,
