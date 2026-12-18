@@ -38,6 +38,7 @@ export default function ProfileScreen() {
   const [avatarUrl, setAvatarUrl] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [username, setUsername] = useState('');
+  const [initialUsername, setInitialUsername] = useState('');
   const [bio, setBio] = useState('');
   const [signals, setSignals] = useState<any[]>([]);
 
@@ -113,8 +114,10 @@ export default function ProfileScreen() {
       ]);
 
       if (profile) {
+        const loadedUsername = (profile.username || '').toLowerCase().trim();
         setDisplayName(profile.display_name || '');
-        setUsername(profile.username || '');
+        setUsername(loadedUsername);
+        setInitialUsername(loadedUsername);
         setBio(profile.bio || '');
         setAvatarUrl(profile.avatar_url || '');
         setInterests((profile.interests || []).map((t: string) => t.toLowerCase()));
@@ -151,7 +154,6 @@ export default function ProfileScreen() {
       const fileExt = file.name.split('.').pop()?.toLowerCase() || 'jpeg';
       const filePath = `${userId}/avatar-${Date.now()}.${fileExt}`;
 
-      // Delete previous avatar files for this user
       const { data: existingFiles } = await supabase.storage
         .from('avatars')
         .list(userId);
@@ -248,26 +250,42 @@ export default function ProfileScreen() {
 
       const cleanedUsername = username.toLowerCase().trim();
 
+      const payload: Record<string, any> = {
+        display_name: displayName.trim(),
+        bio: bio.trim(),
+        interests,
+        vibe_tags: vibeTags,
+        game_tags: gameTags,
+        updated_at: new Date().toISOString(),
+      };
+
+      if (cleanedUsername && cleanedUsername !== initialUsername) {
+        payload.username = cleanedUsername;
+      }
+
       const { error } = await supabase
         .from('profiles')
-        .update({
-          display_name: displayName.trim(),
-          username: cleanedUsername,
-          bio: bio.trim(),
-          interests,
-          vibe_tags: vibeTags,
-          game_tags: gameTags,
-          updated_at: new Date().toISOString(),
-        })
+        .update(payload)
         .eq('id', userId);
 
       if (error) {
-        if (error.code === '23505') {
+        const isConflict =
+          error.code === '23505' ||
+          error.message?.toLowerCase().includes('duplicate') ||
+          error.message?.toLowerCase().includes('unique');
+
+        if (isConflict) {
           Alert.alert('Already taken', 'That username is already in use. Please pick another.');
           return;
         }
         throw error;
       }
+
+      if (cleanedUsername) {
+        setUsername(cleanedUsername);
+        setInitialUsername(cleanedUsername);
+      }
+
       Alert.alert('Saved', 'Your VYBE profile & match tags are updated!');
     } catch (err: any) {
       Alert.alert('Save Error', err.message);
