@@ -1,205 +1,260 @@
-import React, { useEffect, useState } from 'react';
-import DailyPollCard from '../components/DailyPollCard';
+import React, { useEffect, useState, useCallback } from 'react';
 import {
   View,
   Text,
-  FlatList,
+  ScrollView,
+  TouchableOpacity,
   StyleSheet,
   ActivityIndicator,
-  TouchableOpacity,
+  Alert,
+  Image,
   RefreshControl,
 } from 'react-native';
+import { router } from 'expo-router';
 import { supabase } from '../../lib/supabase';
 
-interface VybeMatch {
-  matched_user_id: string;
-  display_name: string | null;
-  username: string | null;
-  bio: string | null;
-  shared_count: number;
-  shared_entities: string[];
-}
-
 export default function ExploreScreen() {
-  const [matches, setMatches] = useState<VybeMatch[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [userId, setUserId] = useState<string | null>(null);
+  const [polls, setPolls] = useState<any[]>([]);
+  const [pollVotes, setPollVotes] = useState<any[]>([]);
 
-  const loadMatches = async () => {
+  const loadExplorePolls = useCallback(async () => {
     try {
       const { data: { user } } = await supabase.auth.getUser();
-      if (!user) return;
+      if (!user) {
+        router.replace('/auth');
+        return;
+      }
+      setUserId(user.id);
 
-      const { data, error } = await supabase.rpc('get_vybe_matches', {
-        current_user_id: user.id,
-      });
+      const [{ data: allPolls, error: pollsErr }, { data: votes, error: votesErr }] =
+        await Promise.all([
+          supabase
+            .from('polls')
+            .select('*, profiles:user_id(display_name, username, avatar_url)')
+            .order('created_at', { ascending: false }),
+          supabase.from('poll_votes').select('*'),
+        ]);
 
-      if (error) throw error;
-      setMatches(data || []);
-    } catch (err) {
-      console.error('Error loading matches:', err);
+      if (pollsErr) throw pollsErr;
+      if (votesErr) throw votesErr;
+
+      if (allPolls) setPolls(allPolls);
+      if (votes) setPollVotes(votes);
+    } catch (err: any) {
+      console.error('Explore load error:', err);
+      Alert.alert('Error loading polls', err.message || 'Could not load Explore feed.');
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
-  };
-
-  const [sentIds, setSentIds] = useState<string[]>([]);
-
-const sendVybe = async (receiverId: string, icebreaker: string) => {
-  try {
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) return;
-
-    const { error } = await supabase.from('vybe_requests').insert({
-      sender_id: user.id,
-      receiver_id: receiverId,
-      icebreaker,
-    });
-
-    if (error && error.code !== '23505') throw error; // Ignore duplicate if already sent
-    setSentIds((prev) => [...prev, receiverId]);
-  } catch (err) {
-    console.error('Error sending vybe:', err);
-  }
-};
-
-
+  }, []);
 
   useEffect(() => {
-    loadMatches();
-  }, []);
+    loadExplorePolls();
+  }, [loadExplorePolls]);
 
   const onRefresh = () => {
     setRefreshing(true);
-    loadMatches();
+    loadExplorePolls();
+  };
+
+  const handleVote = async (pollId: string, optionIndex: number) => {
+    if (!userId) return;
+    try {
+      const { error } = await supabase.from('poll_votes').insert({
+        poll_id: pollId,
+        user_id: userId,
+        option_index: optionIndex,
+      });
+
+      if (error) {
+        if (error.code === '23505') {
+          Alert.alert('Already voted', 'You already voted on this poll.');
+          return;
+        }
+        throw error;
+      }
+
+      await loadExplorePolls();
+    } catch (err: any) {
+      Alert.alert('Vote Error', err.message || 'Could not submit your vote.');
+    }
   };
 
   if (loading) {
     return (
-      <View style={styles.centered}>
+      <View style={[styles.container, styles.centered]}>
         <ActivityIndicator color="#1DB954" size="large" />
       </View>
     );
   }
 
   return (
-    <View style={styles.container}>
-      <Text style={styles.header}>Your Matches</Text>
-      <Text style={styles.subheader}>People who share your current rotation</Text>
+    <ScrollView
+      style={styles.container}
+      contentContainerStyle={styles.content}
+      refreshControl={
+        <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#1DB954" />
+      }
+    >
+      <Text style={styles.header}>Explore</Text>
+      <Text style={styles.subHeader}>Live polls from the VYBE community</Text>
 
-      <FlatList
-        data={matches}
-        keyExtractor={(item) => item.matched_user_id}
-        ListHeaderComponent={<DailyPollCard/>}
-        refreshControl={
-          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#1DB954" />
-        }
-        contentContainerStyle={{ paddingBottom: 40 }}
-        ListEmptyComponent={
-          <View style={styles.emptyCard}>
-            <Text style={styles.emptyTitle}>No matches yet</Text>
-            <Text style={styles.emptyText}>
-              Invite a friend to sign up and connect Spotify so you can test matching live!
-            </Text>
-          </View>
-        }
-        renderItem={({ item }) => (
-          <View style={styles.card}>
-            <View style={styles.cardHeader}>
-              <View>
-                <Text style={styles.name}>{item.display_name || item.username || 'VYBE User'}</Text>
-                {item.username ? <Text style={styles.username}>@{item.username}</Text> : null}
-              </View>
-              <View style={styles.badge}>
-                <Text style={styles.badgeText}>{item.shared_count} shared</Text>
-              </View>
-            </View>
+      {polls.length === 0 ? (
+        <View style={styles.emptyCard}>
+          <Text style={styles.emptyTitle}>No polls yet</Text>
+          <Text style={styles.emptyText}>
+            Head to your Profile to post the first poll!
+          </Text>
+          <TouchableOpacity
+            style={styles.ctaButton}
+            onPress={() => router.push('/profile')}
+          >
+            <Text style={styles.ctaButtonText}>Go to Profile</Text>
+          </TouchableOpacity>
+        </View>
+      ) : (
+        polls.map((poll) => {
+          const votesForPoll = pollVotes.filter((v) => v.poll_id === poll.id);
+          const totalVotes = votesForPoll.length;
+          const userVote = votesForPoll.find((v) => v.user_id === userId);
+          const authorName =
+            poll.profiles?.display_name || poll.profiles?.username || 'VYBE User';
+          const authorHandle = poll.profiles?.username
+            ? `@${poll.profiles.username}`
+            : '';
 
-            {item.bio ? <Text style={styles.bio}>{item.bio}</Text> : null}
-
-            <Text style={styles.icebreaker}>
-              You both have {item.shared_entities[0]} in rotation
-            </Text>
-
-            <View style={styles.tagsWrap}>
-              {item.shared_entities.slice(0, 5).map((entity) => (
-                <View key={entity} style={styles.tag}>
-                  <Text style={styles.tagText}>{entity}</Text>
+          return (
+            <View key={poll.id} style={styles.pollCard}>
+              <View style={styles.authorRow}>
+                {poll.profiles?.avatar_url ? (
+                  <Image
+                    source={{ uri: poll.profiles.avatar_url }}
+                    style={styles.avatar}
+                  />
+                ) : (
+                  <View style={[styles.avatar, styles.avatarPlaceholder]}>
+                    <Text style={styles.avatarInitial}>
+                      {authorName[0]?.toUpperCase() || 'V'}
+                    </Text>
+                  </View>
+                )}
+                <View>
+                  <Text style={styles.authorName}>{authorName}</Text>
+                  {authorHandle ? (
+                    <Text style={styles.authorHandle}>{authorHandle}</Text>
+                  ) : null}
                 </View>
-              ))}
-            </View>
+              </View>
 
-              <TouchableOpacity
-  style={[
-    styles.connectButton,
-    sentIds.includes(item.matched_user_id) && { backgroundColor: '#27272A' },
-  ]}
-  disabled={sentIds.includes(item.matched_user_id)}
-  onPress={() =>
-    sendVybe(
-      item.matched_user_id,
-      `You both have ${item.shared_entities[0]} in rotation`
-    )
-  }
->
-  <Text
-    style={[
-      styles.connectButtonText,
-      sentIds.includes(item.matched_user_id) && { color: '#1DB954' },
-    ]}
-  >
-    {sentIds.includes(item.matched_user_id) ? 'Vybe Sent ✓' : 'Send a Vybe'}
-  </Text>
-</TouchableOpacity>
-          </View>
-        )}
-      />
-    </View>
+              <Text style={styles.pollQuestion}>{poll.question}</Text>
+
+              {(poll.options as string[]).map((opt: string, idx: number) => {
+                const optVotes = votesForPoll.filter(
+                  (v) => v.option_index === idx
+                ).length;
+                const pct =
+                  totalVotes > 0 ? Math.round((optVotes / totalVotes) * 100) : 0;
+                const isSelected = userVote?.option_index === idx;
+
+                return (
+                  <TouchableOpacity
+                    key={idx}
+                    style={[
+                      styles.pollOptionBtn,
+                      isSelected && styles.pollOptionSelected,
+                    ]}
+                    onPress={() => handleVote(poll.id, idx)}
+                  >
+                    <Text style={styles.pollOptionText}>{opt}</Text>
+                    <Text style={styles.pollOptionPct}>
+                      {pct}% ({optVotes})
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+
+              <Text style={styles.totalVotes}>
+                {totalVotes} {totalVotes === 1 ? 'vote' : 'votes'}
+              </Text>
+            </View>
+          );
+        })
+      )}
+    </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#0D0D0F', paddingHorizontal: 20, paddingTop: 60 },
-  centered: { flex: 1, backgroundColor: '#0D0D0F', justifyContent: 'center', alignItems: 'center' },
-  header: { fontSize: 28, fontWeight: '800', color: '#FFFFFF' },
-  subheader: { fontSize: 14, color: '#A1A1AA', marginTop: 4, marginBottom: 20 },
-  card: {
-    backgroundColor: '#18181B',
-    borderRadius: 16,
-    padding: 18,
-    marginBottom: 14,
-    borderWidth: 1,
-    borderColor: '#27272A',
-  },
-  cardHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' },
-  name: { fontSize: 18, fontWeight: '700', color: '#FFFFFF' },
-  username: { fontSize: 13, color: '#71717A', marginTop: 2 },
-  badge: { backgroundColor: '#1DB95422', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12 },
-  badgeText: { color: '#1DB954', fontSize: 12, fontWeight: '700' },
-  bio: { color: '#D4D4D8', fontSize: 14, marginTop: 10, lineHeight: 20 },
-  icebreaker: { color: '#1DB954', fontSize: 13, fontWeight: '600', marginTop: 12 },
-  tagsWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 10 },
-  tag: { backgroundColor: '#27272A', paddingVertical: 6, paddingHorizontal: 12, borderRadius: 16 },
-  tagText: { color: '#FFFFFF', fontSize: 12, fontWeight: '500' },
-  connectButton: {
-    backgroundColor: '#FFFFFF',
-    paddingVertical: 12,
-    borderRadius: 24,
-    alignItems: 'center',
-    marginTop: 16,
-  },
-  connectButtonText: { color: '#000000', fontWeight: '700', fontSize: 14 },
+  container: { flex: 1, backgroundColor: '#0D0D0F' },
+  centered: { justifyContent: 'center', alignItems: 'center' },
+  content: { padding: 24, paddingTop: 60, paddingBottom: 40 },
+  header: { fontSize: 28, fontWeight: '800', color: '#FFFFFF', marginBottom: 4 },
+  subHeader: { fontSize: 14, color: '#A1A1AA', marginBottom: 24 },
   emptyCard: {
     backgroundColor: '#18181B',
-    borderRadius: 16,
     padding: 24,
-    alignItems: 'center',
+    borderRadius: 16,
     borderWidth: 1,
     borderColor: '#27272A',
-    marginTop: 20,
+    alignItems: 'center',
   },
-  emptyTitle: { color: '#FFFFFF', fontSize: 16, fontWeight: '700', marginBottom: 6 },
-  emptyText: { color: '#A1A1AA', fontSize: 14, textAlign: 'center', lineHeight: 20 },
+  emptyTitle: { color: '#FFFFFF', fontSize: 17, fontWeight: '700', marginBottom: 6 },
+  emptyText: { color: '#71717A', fontSize: 14, textAlign: 'center', marginBottom: 16 },
+  ctaButton: {
+    backgroundColor: '#1DB954',
+    paddingVertical: 12,
+    paddingHorizontal: 24,
+    borderRadius: 24,
+  },
+  ctaButtonText: { color: '#000000', fontWeight: '700', fontSize: 14 },
+  pollCard: {
+    backgroundColor: '#18181B',
+    padding: 16,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: '#27272A',
+    marginBottom: 16,
+  },
+  authorRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginBottom: 12,
+  },
+  avatar: { width: 36, height: 36, borderRadius: 18 },
+  avatarPlaceholder: {
+    backgroundColor: '#27272A',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  avatarInitial: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
+  authorName: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
+  authorHandle: { color: '#71717A', fontSize: 12 },
+  pollQuestion: {
+    color: '#FFFFFF',
+    fontSize: 16,
+    fontWeight: '700',
+    marginBottom: 12,
+  },
+  pollOptionBtn: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    backgroundColor: '#27272A',
+    padding: 12,
+    borderRadius: 10,
+    marginBottom: 8,
+    borderWidth: 1,
+    borderColor: 'transparent',
+  },
+  pollOptionSelected: {
+    borderColor: '#1DB954',
+    backgroundColor: '#1A2E22',
+  },
+  pollOptionText: { color: '#FFFFFF', fontSize: 14, fontWeight: '500' },
+  pollOptionPct: { color: '#1DB954', fontSize: 13, fontWeight: '600' },
+  totalVotes: { color: '#71717A', fontSize: 12, marginTop: 4 },
 });
-
