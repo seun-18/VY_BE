@@ -97,6 +97,51 @@ export default function AuthScreen() {
     }
   };
 
+  const handleGoogleAuth = async () => {
+    try {
+      setLoading(true);
+
+      // On web: normal same-tab redirect
+      if (typeof window !== 'undefined') {
+        const { error } = await supabase.auth.signInWithOAuth({
+          provider: 'google',
+          options: {
+            redirectTo: `${window.location.origin}/profile`,
+          },
+        });
+        if (error) throw error;
+        return;
+      }
+
+      // On iOS/Android: keep WebBrowser flow
+      const redirectUrl = Linking.createURL('auth-callback');
+      const { data, error } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: {
+          redirectTo: redirectUrl,
+          skipBrowserRedirect: true,
+        },
+      });
+      if (error) throw error;
+
+      const res = await WebBrowser.openAuthSessionAsync(data.url, redirectUrl);
+      if (res.type === 'success' && res.url) {
+        const hashParams = new URLSearchParams(res.url.split('#')[1]);
+        const accessToken = hashParams.get('access_token');
+        const refreshToken = hashParams.get('refresh_token');
+
+        if (accessToken && refreshToken) {
+          await supabase.auth.setSession({ access_token: accessToken, refresh_token: refreshToken });
+        }
+        router.replace('/profile');
+      }
+    } catch (err: any) {
+      Alert.alert('Google Error', err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
   return (
     <View style={styles.container}>
       <Text style={styles.logo}>VYBE</Text>
@@ -144,6 +189,10 @@ export default function AuthScreen() {
         <Text style={styles.spotifyButtonText}>Continue with Spotify</Text>
       </TouchableOpacity>
 
+      <TouchableOpacity style={styles.googleButton} onPress={handleGoogleAuth} disabled={loading}>
+        <Text style={styles.googleButtonText}>Continue with Google</Text>
+      </TouchableOpacity>
+
       <TouchableOpacity onPress={() => setIsSignUp(!isSignUp)} style={{ marginTop: 20 }}>
         <Text style={styles.toggleText}>
           {isSignUp ? 'Already have an account? Log In' : 'New to VYBE? Create an account'}
@@ -154,6 +203,17 @@ export default function AuthScreen() {
 }
 
 const styles = StyleSheet.create({
+
+  googleButton: {
+    backgroundColor: '#18181B',
+    padding: 16,
+    borderRadius: 30,
+    alignItems: 'center',
+    marginTop: 12,
+    borderWidth: 1,
+    borderColor: '#27272A',
+  },
+  googleButtonText: { color: '#FFFFFF', fontWeight: '700', fontSize: 16 },
   container: { flex: 1, backgroundColor: '#0D0D0F', justifyContent: 'center', padding: 24 },
   logo: { fontSize: 40, fontWeight: '900', color: '#FFFFFF', textAlign: 'center', letterSpacing: 3 },
   subtitle: { fontSize: 16, color: '#A1A1AA', textAlign: 'center', marginBottom: 32, marginTop: 6 },
