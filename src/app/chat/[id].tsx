@@ -11,7 +11,10 @@ import {
   Platform,
 } from 'react-native';
 import { useLocalSearchParams, router } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
 import { supabase } from '../../../lib/supabase';
+import { ensureKeyPair, encryptMessage, decryptMessage } from '../../../lib/e2ee';
+import SafetyModal from '../../components/SafetyModal';
 
 export default function ChatScreen() {
   const { id: otherUserId } = useLocalSearchParams<{ id: string }>();
@@ -22,6 +25,14 @@ export default function ChatScreen() {
   const [messages, setMessages] = useState<any[]>([]);
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
+  const [safetyOpen, setSafetyOpen] = useState(false);
+
+  // Client-side E2EE state
+  const [myPrivateKey, setMyPrivateKey] = useState<CryptoKey | null>(null);
+  const [e2eeEnabled, setE2eeEnabled] = useState(false);
+
+  // Smart icebreakers
+  const [smartIcebreakers, setSmartIcebreakers] = useState<string[]>([]);
 
   // WebRTC call state (web preview; native requires react-native-webrtc or LiveKit/Agora)
   const [callMode, setCallMode] = useState<'none' | 'audio' | 'video'>('none');
@@ -32,6 +43,28 @@ export default function ChatScreen() {
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
 
+  const canUseE2ee = Boolean(myPrivateKey && otherProfile?.public_key);
+
+  const decryptRows = useCallback(
+    async (rows: any[], privKey: CryptoKey | null, peerPubKey: string | null | undefined) => {
+      if (!rows.length) return [];
+      return Promise.all(
+        rows.map(async (m) => {
+          const raw = String(m.content || '');
+          if (!raw.startsWith('e2ee:')) {
+            return { ...m, displayContent: raw, isEncrypted: false };
+          }
+          if (!privKey || !peerPubKey) {
+            return { ...m, displayContent: '[Encrypted DM — key unavailable]', isEncrypted: true };
+          }
+          const plain = await decryptMessage(raw, privKey, peerPubKey);
+          return { ...m, displayContent: plain, isEncrypted: true };
+        })
+      );
+    },
+    []
+  );
+
   const loadChat = useCallback(async () => {
     if (!otherUserId) return;
     try {
@@ -41,6 +74,27 @@ export default function ChatScreen() {
         return;
       }
       setUserId(user.id);
+
+      // Ensure current device has an ECDH keypair and publish public_key if missing
+      let activePrivKey = myPrivateKey;
+      const keyPair = await ensureKeyPair();
+      if (keyPair) {
+        activePrivKey = keyPair.privateKey;
+        setMyPrivateKey(keyPair.privateKey);
+
+        const { data: myProf } = await supabase
+          .from('profiles')
+          .select('public_key')
+          .eq('id', user.id)
+          .maybeSingle();
+
+        if (!myProf?.public_key && keyPair.publicKeyJson) {
+          await supabase
+            .from('profiles')
+            .update({ public_key: keyPair.publicKeyJson })
+            .eq('id', user.id);
+        }
+      }
 
       const [{ data: profile }, { data: reqRows }] = await Promise.all([
         supabase.from('profiles').select('*').eq('id', otherUserId).single(),
@@ -64,7 +118,9 @@ export default function ChatScreen() {
           .eq('request_id', activeRequest.id)
           .order('created_at', { ascending: true });
         if (msgErr) throw msgErr;
-        setMessages(msgRows || []);
+
+        const hydrated = await decryptRows(msgRows || [], activePrivKey, profile?.public_key);
+        setMessages(hydrated);
       } else {
         setMessages([]);
       }
@@ -73,11 +129,41 @@ export default function ChatScreen() {
     } finally {
       setLoading(false);
     }
-  }, [otherUserId]);
+  }, [otherUserId, myPrivateKey, decryptRows]);
 
   useEffect(() => {
     loadChat();
   }, [loadChat]);
+
+  useEffect(() => {
+    if (!canUseE2ee) setE2eeEnabled(false);
+  }, [canUseE2ee]);
+
+  useEffect(() => {
+    if (!otherUserId || request) return;
+    let active = true;
+
+    const fallback = [
+      otherProfile?.now_playing_track
+        ? `Saw you're spinning ${otherProfile.now_playing_track} — what's your top track right now?`
+        : 'Hey! Our vibe tags line up — what are you locked into this week?',
+      'Squad up for a quick match or chill in a room later?',
+      'Drop one song, show, or game you’d rate 5/5.',
+    ];
+    setSmartIcebreakers(fallback);
+
+    supabase.functions
+      .invoke('smart-icebreakers', { body: { targetUserId: otherUserId } })
+      .then(({ data, error }) => {
+        if (!active || error || !Array.isArray(data?.icebreakers) || !data.icebreakers.length) return;
+        setSmartIcebreakers(data.icebreakers);
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+    };
+  }, [otherUserId, request, otherProfile?.now_playing_track]);
 
   const endCall = useCallback(() => {
     pcRef.current?.close();
@@ -182,6 +268,17 @@ export default function ChatScreen() {
     }
   };
 
+  const toggleE2ee = () => {
+    if (!canUseE2ee) {
+      Alert.alert(
+        'Encryption unavailable',
+        'Both you and this user need browser E2EE keys active before locking DMs.'
+      );
+      return;
+    }
+    setE2eeEnabled((prev) => !prev);
+  };
+
   const handleSend = async () => {
     if (!userId || !otherUserId) return;
     const text = draft.trim();
@@ -189,11 +286,16 @@ export default function ChatScreen() {
 
     setSending(true);
     try {
+      let outboundContent = text;
+      if (e2eeEnabled && myPrivateKey && otherProfile?.public_key) {
+        outboundContent = await encryptMessage(text, myPrivateKey, otherProfile.public_key);
+      }
+
       if (!request) {
         const { error } = await supabase.from('connection_requests').insert({
           sender_id: userId,
           receiver_id: otherUserId,
-          first_message: text,
+          first_message: outboundContent,
           status: 'pending',
         });
         if (error) throw error;
@@ -201,7 +303,7 @@ export default function ChatScreen() {
         const { error } = await supabase.from('messages').insert({
           request_id: request.id,
           sender_id: userId,
-          content: text,
+          content: outboundContent,
         });
         if (error) throw error;
       }
@@ -247,6 +349,14 @@ export default function ChatScreen() {
 
   const isReceiverPending = request?.status === 'pending' && request?.receiver_id === userId;
   const isAccepted = request?.status === 'accepted';
+  const otherLabel = otherProfile?.display_name || otherProfile?.username || 'Chat';
+
+  const pendingPreview = (() => {
+    const raw = String(request?.first_message || '');
+    if (!raw.startsWith('e2ee:')) return raw;
+    const matched = messages.find((m) => m.content === raw);
+    return matched?.displayContent || '[Encrypted intro message]';
+  })();
 
   return (
     <View style={styles.container}>
@@ -255,8 +365,27 @@ export default function ChatScreen() {
           <Text style={styles.backText}>← Back</Text>
         </TouchableOpacity>
         <Text style={styles.title} numberOfLines={1}>
-          {otherProfile?.display_name || otherProfile?.username || 'Chat'}
+          {otherLabel}
         </Text>
+
+        <TouchableOpacity
+          onPress={toggleE2ee}
+          style={[
+            styles.lockBtn,
+            e2eeEnabled && styles.lockBtnActive,
+            !canUseE2ee && styles.lockBtnDisabled,
+          ]}
+        >
+          <Ionicons
+            name={e2eeEnabled ? 'lock-closed' : 'lock-open-outline'}
+            size={15}
+            color={e2eeEnabled ? '#00A884' : '#A1A1AA'}
+          />
+          <Text style={[styles.lockText, e2eeEnabled && { color: '#00A884' }]}>
+            {e2eeEnabled ? 'E2EE' : 'Off'}
+          </Text>
+        </TouchableOpacity>
+
         {isAccepted && (
           <View style={styles.callActions}>
             <TouchableOpacity style={styles.callBtn} onPress={() => startCall('audio')}>
@@ -267,6 +396,9 @@ export default function ChatScreen() {
             </TouchableOpacity>
           </View>
         )}
+        <TouchableOpacity onPress={() => setSafetyOpen(true)} style={styles.safetyBtn}>
+          <Ionicons name="flag-outline" size={18} color="#EF4444" />
+        </TouchableOpacity>
       </View>
 
       {callMode !== 'none' && (
@@ -292,7 +424,7 @@ export default function ChatScreen() {
             <Text style={styles.requestLabel}>
               {isReceiverPending ? 'Connection Request' : 'Waiting for mutual accept'}
             </Text>
-            <Text style={styles.requestBody}>“{request.first_message}”</Text>
+            <Text style={styles.requestBody}>“{pendingPreview}”</Text>
             {isReceiverPending ? (
               <View style={styles.row}>
                 <TouchableOpacity style={styles.acceptBtn} onPress={() => handleRespond('accepted')}>
@@ -318,11 +450,34 @@ export default function ChatScreen() {
           const mine = m.sender_id === userId;
           return (
             <View key={m.id} style={[styles.bubble, mine ? styles.bubbleMine : styles.bubbleOther]}>
-              <Text style={[styles.bubbleText, mine && { color: '#000000' }]}>{m.content}</Text>
+              <Text style={[styles.bubbleText, mine && { color: '#000000' }]}>
+                {m.displayContent ?? m.content}
+              </Text>
+              {m.isEncrypted && (
+                <View style={styles.cipherRow}>
+                  <Ionicons name="lock-closed" size={10} color={mine ? '#052E16' : '#00A884'} />
+                  <Text style={[styles.cipherLabel, mine && { color: '#052E16' }]}>Encrypted</Text>
+                </View>
+              )}
             </View>
           );
         })}
       </ScrollView>
+
+      {!request && (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          style={styles.icebreakerScroll}
+          contentContainerStyle={styles.icebreakerRow}
+        >
+          {smartIcebreakers.map((line, i) => (
+            <TouchableOpacity key={i} onPress={() => setDraft(line)} style={styles.icebreakerChip}>
+              <Text style={styles.icebreakerText}>✨ {line}</Text>
+            </TouchableOpacity>
+          ))}
+        </ScrollView>
+      )}
 
       {(!request || isAccepted) && (
         <View style={styles.composer}>
@@ -330,7 +485,15 @@ export default function ChatScreen() {
             style={styles.input}
             value={draft}
             onChangeText={setDraft}
-            placeholder={!request ? 'Send your 1 intro message...' : 'Message...'}
+            placeholder={
+              !request
+                ? e2eeEnabled
+                  ? 'Send encrypted intro...'
+                  : 'Send your 1 intro message...'
+                : e2eeEnabled
+                  ? 'Encrypted message...'
+                  : 'Message...'
+            }
             placeholderTextColor="#71717A"
           />
           <TouchableOpacity style={styles.sendBtn} onPress={handleSend} disabled={sending}>
@@ -338,6 +501,17 @@ export default function ChatScreen() {
           </TouchableOpacity>
         </View>
       )}
+
+      <SafetyModal
+        visible={safetyOpen}
+        onClose={() => setSafetyOpen(false)}
+        reporterId={userId}
+        targetType="user"
+        targetId={String(otherUserId || '')}
+        targetUserId={String(otherUserId || '')}
+        targetLabel={otherLabel}
+        onBlocked={() => router.replace('/inbox')}
+      />
     </View>
   );
 }
@@ -348,7 +522,7 @@ const styles = StyleSheet.create({
   header: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
+    gap: 10,
     paddingTop: 54,
     paddingHorizontal: 18,
     paddingBottom: 14,
@@ -357,16 +531,37 @@ const styles = StyleSheet.create({
   },
   backText: { color: '#1DB954', fontSize: 15, fontWeight: '700' },
   title: { flex: 1, color: '#FFFFFF', fontSize: 17, fontWeight: '800' },
-  callActions: { flexDirection: 'row', gap: 8 },
+  lockBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#18181B',
+    borderWidth: 1,
+    borderColor: '#27272A',
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 14,
+  },
+  lockBtnActive: { borderColor: '#00A884', backgroundColor: '#0E241E' },
+  lockBtnDisabled: { opacity: 0.6 },
+  lockText: { color: '#A1A1AA', fontSize: 11, fontWeight: '800' },
+  callActions: { flexDirection: 'row', gap: 6 },
   callBtn: {
     backgroundColor: '#18181B',
     borderWidth: 1,
     borderColor: '#1DB954',
-    paddingHorizontal: 12,
+    paddingHorizontal: 10,
     paddingVertical: 6,
     borderRadius: 16,
   },
   callBtnText: { color: '#1DB954', fontSize: 12, fontWeight: '800' },
+  safetyBtn: {
+    padding: 6,
+    borderRadius: 14,
+    backgroundColor: '#18181B',
+    borderWidth: 1,
+    borderColor: '#27272A',
+  },
   callBanner: {
     backgroundColor: '#14231A',
     borderBottomWidth: 1,
@@ -400,6 +595,19 @@ const styles = StyleSheet.create({
   bubbleMine: { alignSelf: 'flex-end', backgroundColor: '#1DB954' },
   bubbleOther: { alignSelf: 'flex-start', backgroundColor: '#18181B', borderWidth: 1, borderColor: '#27272A' },
   bubbleText: { color: '#FFFFFF', fontSize: 14 },
+  cipherRow: { flexDirection: 'row', alignItems: 'center', gap: 3, marginTop: 4, alignSelf: 'flex-end' },
+  cipherLabel: { fontSize: 10, fontWeight: '700', color: '#00A884' },
+  icebreakerScroll: { maxHeight: 46, paddingHorizontal: 14, marginBottom: 4 },
+  icebreakerRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
+  icebreakerChip: {
+    backgroundColor: '#18181B',
+    borderColor: '#27272A',
+    borderWidth: 1,
+    borderRadius: 16,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+  },
+  icebreakerText: { color: '#1DB954', fontSize: 12, fontWeight: '700' },
   composer: {
     flexDirection: 'row',
     gap: 10,

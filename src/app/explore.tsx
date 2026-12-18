@@ -3,29 +3,49 @@ import {
   View,
   Text,
   ScrollView,
+  TextInput,
   TouchableOpacity,
   StyleSheet,
-  ActivityIndicator,
-  Alert,
-  Image,
   RefreshControl,
-  TextInput,
+  Alert,
+  ActivityIndicator,
 } from 'react-native';
 import { router } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
 import { supabase } from '../../lib/supabase';
+import { getBlockedUserIds } from '../../lib/safety';
+import { scoreFeedItem, ViewerTaste } from '../../lib/ranking';
+import SafetyModal from '../components/SafetyModal';
+import { VYBE_THEME } from '../constants/vybeTheme';
+
+type PollOption = {
+  id: string;
+  label: string;
+  votes?: number;
+};
 
 export default function ExploreScreen() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [userId, setUserId] = useState<string | null>(null);
   const [polls, setPolls] = useState<any[]>([]);
-  const [pollVotes, setPollVotes] = useState<any[]>([]);
-  const [comments, setComments] = useState<any[]>([]);
-  const [commentInputs, setCommentInputs] = useState<Record<string, string>>({});
-  const [expandedComments, setExpandedComments] = useState<Record<string, boolean>>({});
-  const [postingComment, setPostingComment] = useState<string | null>(null);
+  const [votesByPoll, setVotesByPoll] = useState<Record<string, string>>({});
 
-  const loadExplorePolls = useCallback(async () => {
+  // Poll composer
+  const [composerOpen, setComposerOpen] = useState(false);
+  const [question, setQuestion] = useState('');
+  const [optionsText, setOptionsText] = useState('Afrobeats, Alté, Amapiano');
+  const [tagInput, setTagInput] = useState('music, vibes');
+  const [creating, setCreating] = useState(false);
+
+  // Safety modal
+  const [safetyTarget, setSafetyTarget] = useState<{
+    id: string;
+    userId: string;
+    label: string;
+  } | null>(null);
+
+  const loadExplore = useCallback(async () => {
     try {
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) {
@@ -34,62 +54,71 @@ export default function ExploreScreen() {
       }
       setUserId(user.id);
 
-      const [
-        { data: allPolls, error: pollsErr },
-        { data: votes, error: votesErr },
-        { data: allComments, error: commentsErr },
-      ] = await Promise.all([
+      const blockedSet = await getBlockedUserIds(user.id);
+
+      const [viewerRes, pollsRes, votesRes] = await Promise.all([
+        supabase
+          .from('profiles')
+          .select('interests, vibe_tags, game_tags, app_tags, now_playing_artist')
+          .eq('id', user.id)
+          .maybeSingle(),
         supabase
           .from('polls')
           .select('*')
-          .order('created_at', { ascending: false }),
-        supabase.from('poll_votes').select('*'),
+          .order('created_at', { ascending: false })
+          .limit(50),
         supabase
-          .from('poll_comments')
-          .select('*')
-          .order('created_at', { ascending: true }),
+          .from('poll_votes')
+          .select('poll_id, option_id')
+          .eq('user_id', user.id),
       ]);
 
-      if (pollsErr) throw pollsErr;
-      if (votesErr) throw votesErr;
-      if (commentsErr) console.warn('Comments load warning:', commentsErr.message);
+      if (pollsRes.error) throw pollsRes.error;
 
-      const authorIds = Array.from(
-        new Set(
-          [
-            ...(allPolls || []).map((p) => p.user_id),
-            ...(allComments || []).map((c) => c.user_id),
-          ].filter(Boolean)
-        )
+      const viewerTaste: ViewerTaste = viewerRes.data || {};
+      const filteredPolls = (pollsRes.data || []).filter(
+        (p) => !blockedSet.has(p.user_id)
       );
 
-      const { data: authorProfiles } = authorIds.length
+      const profileIds = Array.from(
+        new Set(filteredPolls.map((p) => p.user_id).filter(Boolean))
+      );
+
+      const { data: profiles } = profileIds.length
         ? await supabase
             .from('profiles')
-            .select('id, display_name, username, avatar_url')
-            .in('id', authorIds)
+            .select('id, display_name, username')
+            .in('id', profileIds)
         : { data: [] };
 
-      const profileMap = new Map(
-        (authorProfiles || []).map((p) => [p.id, p])
-      );
+      const pMap = new Map((profiles || []).map((p) => [p.id, p]));
 
-      const hydratedPolls = (allPolls || []).map((p) => ({
-        ...p,
-        profiles: profileMap.get(p.user_id) || null,
-      }));
+      const rankedPolls = filteredPolls
+        .map((p) => {
+          const derivedTags: string[] = Array.isArray(p.tags)
+            ? p.tags
+            : String(p.question || '')
+                .toLowerCase()
+                .split(/\W+/)
+                .filter((w) => w.length > 3);
 
-      const hydratedComments = (allComments || []).map((c) => ({
-        ...c,
-        profiles: profileMap.get(c.user_id) || null,
-      }));
+          return {
+            ...p,
+            tags: derivedTags,
+            profile: pMap.get(p.user_id) || null,
+          };
+        })
+        .sort((a, b) => scoreFeedItem(viewerTaste, b) - scoreFeedItem(viewerTaste, a));
 
-      setPolls(hydratedPolls);
-      setPollVotes(votes || []);
-      setComments(hydratedComments);
+      const voteMap: Record<string, string> = {};
+      (votesRes.data || []).forEach((v) => {
+        voteMap[v.poll_id] = v.option_id;
+      });
+
+      setPolls(rankedPolls);
+      setVotesByPoll(voteMap);
     } catch (err: any) {
-      console.error('Explore load error:', err);
-      Alert.alert('Error loading polls', err.message || 'Could not load Explore feed.');
+      Alert.alert('Explore error', err?.message || 'Could not load polls.');
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -97,66 +126,92 @@ export default function ExploreScreen() {
   }, []);
 
   useEffect(() => {
-    loadExplorePolls();
-  }, [loadExplorePolls]);
+    loadExplore();
+  }, [loadExplore]);
 
-  const onRefresh = () => {
-    setRefreshing(true);
-    loadExplorePolls();
-  };
+  const handleCreatePoll = async () => {
+    if (!userId || !question.trim()) {
+      Alert.alert('Add a question', 'Enter a poll question first.');
+      return;
+    }
 
-  const handleVote = async (pollId: string, optionIndex: number) => {
-    if (!userId) return;
+    const parsedOptions: PollOption[] = optionsText
+      .split(',')
+      .map((label, idx) => ({
+        id: `opt-${idx}-${label.trim().toLowerCase().replace(/\W+/g, '-')}`,
+        label: label.trim(),
+        votes: 0,
+      }))
+      .filter((o) => o.label.length > 0);
+
+    if (parsedOptions.length < 2) {
+      Alert.alert('Need 2+ options', 'Separate poll choices with commas.');
+      return;
+    }
+
+    const tags = tagInput
+      .split(',')
+      .map((t) => t.trim().toLowerCase().replace(/^#/, ''))
+      .filter(Boolean);
+
+    setCreating(true);
     try {
-      const { error } = await supabase.from('poll_votes').insert({
-        poll_id: pollId,
+      const { error } = await supabase.from('polls').insert({
         user_id: userId,
-        option_index: optionIndex,
+        question: question.trim(),
+        options: parsedOptions,
+        tags,
       });
+      if (error) throw error;
 
-      if (error) {
-        if (error.code === '23505') {
-          Alert.alert('Already voted', 'You already voted on this poll.');
-          return;
-        }
-        throw error;
-      }
-
-      await loadExplorePolls();
+      setQuestion('');
+      setComposerOpen(false);
+      await loadExplore();
     } catch (err: any) {
-      Alert.alert('Vote Error', err.message || 'Could not submit your vote.');
+      Alert.alert('Poll failed', err?.message || 'Try again.');
+    } finally {
+      setCreating(false);
     }
   };
 
-  const handlePostComment = async (pollId: string) => {
+  const handleVote = async (poll: any, optionId: string) => {
     if (!userId) return;
-    const text = (commentInputs[pollId] || '').trim();
-    if (!text) return;
 
-    setPostingComment(pollId);
+    const previousOption = votesByPoll[poll.id];
+    setVotesByPoll((prev) => ({ ...prev, [poll.id]: optionId }));
+
     try {
-      const { error } = await supabase.from('poll_comments').insert({
-        poll_id: pollId,
-        user_id: userId,
-        content: text,
-      });
-
+      const { error } = await supabase.from('poll_votes').upsert(
+        { poll_id: poll.id, user_id: userId, option_id: optionId },
+        { onConflict: 'poll_id,user_id' }
+      );
       if (error) throw error;
 
-      setCommentInputs((prev) => ({ ...prev, [pollId]: '' }));
-      setExpandedComments((prev) => ({ ...prev, [pollId]: true }));
-      await loadExplorePolls();
+      const updatedOptions: PollOption[] = (poll.options || []).map((opt: PollOption) => {
+        let count = opt.votes || 0;
+        if (opt.id === previousOption && previousOption !== optionId) {
+          count = Math.max(0, count - 1);
+        }
+        if (opt.id === optionId && previousOption !== optionId) {
+          count += 1;
+        }
+        return { ...opt, votes: count };
+      });
+
+      await supabase.from('polls').update({ options: updatedOptions }).eq('id', poll.id);
+      setPolls((prev) =>
+        prev.map((p) => (p.id === poll.id ? { ...p, options: updatedOptions } : p))
+      );
     } catch (err: any) {
-      Alert.alert('Comment Error', err.message || 'Could not post comment.');
-    } finally {
-      setPostingComment(null);
+      Alert.alert('Vote failed', err?.message || 'Try again.');
+      await loadExplore();
     }
   };
 
   if (loading) {
     return (
-      <View style={[styles.container, styles.centered]}>
-        <ActivityIndicator color="#1DB954" size="large" />
+      <View style={[styles.container, styles.center]}>
+        <ActivityIndicator color={VYBE_THEME.colors.accent} size="large" />
       </View>
     );
   }
@@ -165,303 +220,178 @@ export default function ExploreScreen() {
     <ScrollView
       style={styles.container}
       contentContainerStyle={styles.content}
-      alwaysBounceVertical={true}
       refreshControl={
         <RefreshControl
           refreshing={refreshing}
-          onRefresh={onRefresh}
-          tintColor="#1DB954"
-          colors={['#1DB954']}
-          progressBackgroundColor="#18181B"
+          onRefresh={() => {
+            setRefreshing(true);
+            loadExplore();
+          }}
+          tintColor={VYBE_THEME.colors.accent}
         />
       }
     >
-      <View style={styles.headerRow}>
+      <View style={styles.topBar}>
         <View>
           <Text style={styles.header}>Explore</Text>
-          <Text style={styles.subHeader}>Live polls from the VYBE community</Text>
+          <Text style={styles.subHeader}>Ranked to your taste & active vibes</Text>
         </View>
-        <TouchableOpacity style={styles.refreshBtn} onPress={onRefresh} disabled={refreshing}>
-          <Text style={styles.refreshBtnText}>{refreshing ? '...' : 'Refresh'}</Text>
+        <TouchableOpacity
+          style={styles.createPill}
+          onPress={() => setComposerOpen((v) => !v)}
+        >
+          <Ionicons name={composerOpen ? 'close' : 'add'} size={18} color="#000000" />
+          <Text style={styles.createText}>{composerOpen ? 'Close' : 'Poll'}</Text>
         </TouchableOpacity>
       </View>
 
-      {polls.length === 0 ? (
-        <View style={styles.emptyCard}>
-          <Text style={styles.emptyTitle}>No polls yet</Text>
-          <Text style={styles.emptyText}>
-            Head to your Profile to post the first poll!
-          </Text>
+      {composerOpen && (
+        <View style={styles.card}>
+          <TextInput
+            style={styles.input}
+            placeholder="Ask a question..."
+            placeholderTextColor={VYBE_THEME.colors.textMuted}
+            value={question}
+            onChangeText={setQuestion}
+          />
+          <TextInput
+            style={styles.input}
+            placeholder="Options (comma separated)"
+            placeholderTextColor={VYBE_THEME.colors.textMuted}
+            value={optionsText}
+            onChangeText={setOptionsText}
+          />
+          <TextInput
+            style={styles.input}
+            placeholder="Taste tags (e.g. music, gaming, campus)"
+            placeholderTextColor={VYBE_THEME.colors.textMuted}
+            value={tagInput}
+            onChangeText={setTagInput}
+          />
           <TouchableOpacity
-            style={styles.ctaButton}
-            onPress={() => router.push('/profile')}
+            style={styles.submitBtn}
+            onPress={handleCreatePoll}
+            disabled={creating}
           >
-            <Text style={styles.ctaButtonText}>Go to Profile</Text>
+            <Text style={styles.submitText}>
+              {creating ? 'Publishing...' : 'Publish Poll'}
+            </Text>
           </TouchableOpacity>
         </View>
-      ) : (
-        polls.map((poll) => {
-          const votesForPoll = pollVotes.filter((v) => v.poll_id === poll.id);
-          const totalVotes = votesForPoll.length;
-          const userVote = votesForPoll.find((v) => v.user_id === userId);
-          const pollComments = comments.filter((c) => c.poll_id === poll.id);
-          const isExpanded = !!expandedComments[poll.id];
-
-          const authorName =
-            poll.profiles?.display_name || poll.profiles?.username || 'VYBE User';
-          const authorHandle = poll.profiles?.username
-            ? `@${poll.profiles.username}`
-            : '';
-
-          return (
-            <View key={poll.id} style={styles.pollCard}>
-              <View style={styles.authorRow}>
-                {poll.profiles?.avatar_url ? (
-                  <Image
-                    source={{ uri: poll.profiles.avatar_url }}
-                    style={styles.avatar}
-                  />
-                ) : (
-                  <View style={[styles.avatar, styles.avatarPlaceholder]}>
-                    <Text style={styles.avatarInitial}>
-                      {authorName[0]?.toUpperCase() || 'V'}
-                    </Text>
-                  </View>
-                )}
-                <View>
-                  <Text style={styles.authorName}>{authorName}</Text>
-                  {authorHandle ? (
-                    <Text style={styles.authorHandle}>{authorHandle}</Text>
-                  ) : null}
-                </View>
-              </View>
-
-              <Text style={styles.pollQuestion}>{poll.question}</Text>
-
-              {(Array.isArray(poll.options) ? poll.options : []).map(
-                (opt: string, idx: number) => {
-                  const optVotes = votesForPoll.filter(
-                    (v) => v.option_index === idx
-                  ).length;
-                  const pct =
-                    totalVotes > 0 ? Math.round((optVotes / totalVotes) * 100) : 0;
-                  const isSelected = userVote?.option_index === idx;
-
-                  return (
-                    <TouchableOpacity
-                      key={idx}
-                      style={[
-                        styles.pollOptionBtn,
-                        isSelected && styles.pollOptionSelected,
-                      ]}
-                      onPress={() => handleVote(poll.id, idx)}
-                    >
-                      <Text style={styles.pollOptionText}>{opt}</Text>
-                      <Text style={styles.pollOptionPct}>
-                        {pct}% ({optVotes})
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                }
-              )}
-
-              <View style={styles.pollFooter}>
-                <Text style={styles.totalVotes}>
-                  {totalVotes} {totalVotes === 1 ? 'vote' : 'votes'}
-                </Text>
-                <TouchableOpacity
-                  onPress={() =>
-                    setExpandedComments((prev) => ({
-                      ...prev,
-                      [poll.id]: !prev[poll.id],
-                    }))
-                  }
-                >
-                  <Text style={styles.commentToggle}>
-                    {pollComments.length}{' '}
-                    {pollComments.length === 1 ? 'comment' : 'comments'}{' '}
-                    {isExpanded ? '▲' : '▼'}
-                  </Text>
-                </TouchableOpacity>
-              </View>
-
-              {isExpanded && (
-                <View style={styles.commentsSection}>
-                  {pollComments.length === 0 ? (
-                    <Text style={styles.noCommentsText}>No comments yet. Say something!</Text>
-                  ) : (
-                    pollComments.map((comment) => {
-                      const cAuthor =
-                        comment.profiles?.username
-                          ? `@${comment.profiles.username}`
-                          : comment.profiles?.display_name || 'VYBE User';
-                      return (
-                        <View key={comment.id} style={styles.commentItem}>
-                          <Text style={styles.commentAuthor}>{cAuthor}</Text>
-                          <Text style={styles.commentBody}>{comment.content}</Text>
-                        </View>
-                      );
-                    })
-                  )}
-
-                  <View style={styles.commentInputRow}>
-                    <TextInput
-                      style={styles.commentInput}
-                      value={commentInputs[poll.id] || ''}
-                      onChangeText={(text) =>
-                        setCommentInputs((prev) => ({ ...prev, [poll.id]: text }))
-                      }
-                      placeholder="Add a comment..."
-                      placeholderTextColor="#71717A"
-                    />
-                    <TouchableOpacity
-                      style={styles.commentSendBtn}
-                      onPress={() => handlePostComment(poll.id)}
-                      disabled={postingComment === poll.id}
-                    >
-                      <Text style={styles.commentSendText}>
-                        {postingComment === poll.id ? '...' : 'Post'}
-                      </Text>
-                    </TouchableOpacity>
-                  </View>
-                </View>
-              )}
-            </View>
-          );
-        })
       )}
+
+      {polls.map((poll) => {
+        const options: PollOption[] = Array.isArray(poll.options) ? poll.options : [];
+        const totalVotes = options.reduce((sum, o) => sum + (o.votes || 0), 0);
+        const chosenId = votesByPoll[poll.id];
+        const author = poll.profile?.display_name || poll.profile?.username || 'VYBE Member';
+
+        return (
+          <View key={poll.id} style={styles.card}>
+            <View style={styles.pollHeader}>
+              <TouchableOpacity onPress={() => router.push(`/chat/${poll.user_id}`)}>
+                <Text style={styles.author}>@{poll.profile?.username || author}</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() =>
+                  setSafetyTarget({
+                    id: poll.id,
+                    userId: poll.user_id,
+                    label: `@${poll.profile?.username || author}`,
+                  })
+                }
+              >
+                <Ionicons
+                  name="ellipsis-horizontal"
+                  size={18}
+                  color={VYBE_THEME.colors.textMuted}
+                />
+              </TouchableOpacity>
+            </View>
+
+            <Text style={styles.question}>{poll.question}</Text>
+
+            <View style={{ gap: 8 }}>
+              {options.map((opt) => {
+                const votes = opt.votes || 0;
+                const pct = totalVotes > 0 ? Math.round((votes / totalVotes) * 100) : 0;
+                const selected = chosenId === opt.id;
+
+                return (
+                  <TouchableOpacity
+                    key={opt.id}
+                    style={[styles.optionRow, selected && styles.optionSelected]}
+                    onPress={() => handleVote(poll, opt.id)}
+                  >
+                    <View
+                      style={[
+                        styles.optionFill,
+                        { width: `${pct}%` },
+                        selected && styles.optionFillSelected,
+                      ]}
+                    />
+                    <Text style={styles.optionLabel}>{opt.label}</Text>
+                    <Text style={styles.optionPct}>{pct}%</Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            <Text style={styles.meta}>
+              {totalVotes} {totalVotes === 1 ? 'vote' : 'votes'}
+              {(poll.tags || []).length > 0
+                ? ` · ${(poll.tags || []).slice(0, 3).map((t: string) => `#${t}`).join(' ')}`
+                : ''}
+            </Text>
+          </View>
+        );
+      })}
+
+      <SafetyModal
+        visible={!!safetyTarget}
+        onClose={() => setSafetyTarget(null)}
+        reporterId={userId}
+        targetType="poll"
+        targetId={safetyTarget?.id || ''}
+        targetUserId={safetyTarget?.userId || null}
+        targetLabel={safetyTarget?.label}
+        onBlocked={loadExplore}
+      />
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#0D0D0F' },
-  centered: { justifyContent: 'center', alignItems: 'center' },
-  content: { padding: 24, paddingTop: 60, paddingBottom: 40 },
-  headerRow: {
+  container: { flex: 1, backgroundColor: VYBE_THEME.colors.bg },
+  center: { justifyContent: 'center', alignItems: 'center' },
+  content: { padding: VYBE_THEME.spacing.screenX, paddingTop: 58, paddingBottom: 60 },
+  topBar: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    alignItems: 'flex-start',
-    marginBottom: 24,
+    alignItems: 'center',
+    marginBottom: 18,
   },
-  header: { fontSize: 28, fontWeight: '800', color: '#FFFFFF', marginBottom: 4 },
-  subHeader: { fontSize: 14, color: '#A1A1AA' },
-  refreshBtn: {
-    backgroundColor: '#18181B',
-    paddingVertical: 8,
+  header: { color: VYBE_THEME.colors.text, fontSize: 28, fontWeight: '900' },
+  subHeader: { color: VYBE_THEME.colors.textMuted, fontSize: 13 },
+  createPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: VYBE_THEME.colors.accent,
     paddingHorizontal: 14,
-    borderRadius: 20,
+    paddingVertical: 8,
+    borderRadius: VYBE_THEME.radii.pill,
+  },
+  createText: { color: '#000000', fontWeight: '800', fontSize: 13 },
+  card: {
+    backgroundColor: VYBE_THEME.colors.surface,
+    borderRadius: VYBE_THEME.radii.card,
     borderWidth: 1,
-    borderColor: '#27272A',
-  },
-  refreshBtnText: { color: '#1DB954', fontSize: 13, fontWeight: '600' },
-  emptyCard: {
-    backgroundColor: '#18181B',
-    padding: 24,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: '#27272A',
-    alignItems: 'center',
-  },
-  emptyTitle: { color: '#FFFFFF', fontSize: 17, fontWeight: '700', marginBottom: 6 },
-  emptyText: { color: '#71717A', fontSize: 14, textAlign: 'center', marginBottom: 16 },
-  ctaButton: {
-    backgroundColor: '#1DB954',
-    paddingVertical: 12,
-    paddingHorizontal: 24,
-    borderRadius: 24,
-  },
-  ctaButtonText: { color: '#000000', fontWeight: '700', fontSize: 14 },
-  pollCard: {
-    backgroundColor: '#18181B',
+    borderColor: VYBE_THEME.colors.border,
     padding: 16,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: '#27272A',
-    marginBottom: 16,
+    marginBottom: 14,
   },
-  authorRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    marginBottom: 12,
-  },
-  avatar: { width: 38, height: 38, borderRadius: 19, backgroundColor: '#27272A' },
-  avatarPlaceholder: {
-    backgroundColor: '#27272A',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  avatarInitial: { color: '#FFFFFF', fontSize: 15, fontWeight: '700' },
-  authorName: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
-  authorHandle: { color: '#71717A', fontSize: 12 },
-  pollQuestion: {
-    color: '#FFFFFF',
-    fontSize: 16,
-    fontWeight: '700',
-    marginBottom: 12,
-  },
-  pollOptionBtn: {
+  pollHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    backgroundColor: '#27272A',
-    padding: 12,
-    borderRadius: 10,
-    marginBottom: 8,
-    borderWidth: 1,
-    borderColor: 'transparent',
-  },
-  pollOptionSelected: {
-    borderColor: '#1DB954',
-    backgroundColor: '#1A2E22',
-  },
-  pollOptionText: { color: '#FFFFFF', fontSize: 14, fontWeight: '500' },
-  pollOptionPct: { color: '#1DB954', fontSize: 13, fontWeight: '600' },
-  pollFooter: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginTop: 6,
-  },
-  totalVotes: { color: '#71717A', fontSize: 12 },
-  commentToggle: { color: '#A1A1AA', fontSize: 12, fontWeight: '600' },
-  commentsSection: {
-    marginTop: 12,
-    paddingTop: 12,
-    borderTopWidth: 1,
-    borderTopColor: '#27272A',
-  },
-  noCommentsText: { color: '#71717A', fontSize: 13, marginBottom: 10 },
-  commentItem: {
-    backgroundColor: '#0D0D0F',
-    padding: 10,
-    borderRadius: 10,
-    marginBottom: 8,
-  },
-  commentAuthor: { color: '#1DB954', fontSize: 12, fontWeight: '700', marginBottom: 2 },
-  commentBody: { color: '#FFFFFF', fontSize: 13 },
-  commentInputRow: {
-    flexDirection: 'row',
-    gap: 8,
-    marginTop: 6,
-  },
-  commentInput: {
-    flex: 1,
-    backgroundColor: '#0D0D0F',
-    color: '#FFFFFF',
-    paddingVertical: 10,
-    paddingHorizontal: 12,
-    borderRadius: 10,
-    fontSize: 13,
-    borderWidth: 1,
-    borderColor: '#27272A',
-  },
-  commentSendBtn: {
-    backgroundColor: '#1DB954',
-    paddingHorizontal: 16,
-    borderRadius: 10,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  commentSendText: { color: '#000000', fontSize: 13, fontWeight: '700' },
-});
+    alignItems
