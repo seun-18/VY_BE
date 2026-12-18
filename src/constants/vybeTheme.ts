@@ -1,25 +1,28 @@
 export const VYBE_THEME = {
   colors: {
-    bg: '#090A0C',
-    surface: '#121418',
-    surfaceElevated: '#1A1D24',
-    border: '#262A33',
-    text: '#F8FAFC',
-    textMuted: '#94A3B8',
-    accent: '#1DB954',       // Spotify / VYBE core
-    snapYellow: '#FFFC00',     // Ephemeral story ring highlight
-    instaRose: '#E1306C',      // Feed / reaction accent
-    waTeal: '#00A884',         // Chat / presence / call accent
-    danger: '#EF4444',
+    bg: '#090E11',          // Deep obsidian canvas
+    surface: '#11181D',     // Primary card surface
+    surfaceElevated: '#182229', // Headers, inputs, bottom bars
+    surfaceBubbleOut: '#0B5A49', // Outgoing message bubble
+    surfaceBubbleIn: '#182229',  // Incoming message bubble
+    accent: '#00B894',      // Crisp emerald teal
+    accentSoft: 'rgba(0, 184, 148, 0.14)',
+    text: '#F1F5F9',        // Primary text
+    textSecondary: '#94A3B8',
+    textMuted: '#64748B',
+    border: 'rgba(148, 163, 184, 0.12)',
+    danger: '#F43F5E',
+    warning: '#F59E0B',
+    instaRose: '#F43F5E',
+    snapYellow: '#FACC15',
+    waTeal: '#00B894',
   },
   radii: {
-    card: 20,
-    bubble: 18,
+    card: 18,
     pill: 999,
+    input: 22,
   },
   spacing: {
     screenX: 16,
-    cardPad: 14,
-    gap: 12,
   },
-} as const;
+};

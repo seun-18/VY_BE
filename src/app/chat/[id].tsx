@@ -15,6 +15,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { supabase } from '../../../lib/supabase';
 import { ensureKeyPair, encryptMessage, decryptMessage } from '../../../lib/e2ee';
 import SafetyModal from '../../components/SafetyModal';
+import { VYBE_THEME } from '../../constants/vybeTheme';
 
 export default function ChatScreen() {
   const { id: otherUserId } = useLocalSearchParams<{ id: string }>();
@@ -27,19 +28,20 @@ export default function ChatScreen() {
   const [sending, setSending] = useState(false);
   const [safetyOpen, setSafetyOpen] = useState(false);
 
+  // Always-on E2EE key state (no manual toggle)
   const [myPrivateKey, setMyPrivateKey] = useState<CryptoKey | null>(null);
-  const [e2eeEnabled, setE2eeEnabled] = useState(false);
   const [smartIcebreakers, setSmartIcebreakers] = useState<string[]>([]);
 
+  // WebRTC call state
   const [callMode, setCallMode] = useState<'none' | 'audio' | 'video'>('none');
-  const [callStatus, setCallStatus] = useState<string>('');
+  const [callStatus, setCallStatus] = useState('');
+  const [incomingOffer, setIncomingOffer] = useState<{ sdp: any; mode: 'audio' | 'video' } | null>(null);
+
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const channelRef = useRef<any>(null);
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
-
-  const canUseE2ee = Boolean(myPrivateKey && otherProfile?.public_key);
 
   const decryptRows = useCallback(
     async (rows: any[], privKey: CryptoKey | null, peerPubKey: string | null | undefined) => {
@@ -51,7 +53,7 @@ export default function ChatScreen() {
             return { ...m, displayContent: raw, isEncrypted: false };
           }
           if (!privKey || !peerPubKey) {
-            return { ...m, displayContent: '[Encrypted DM — key unavailable]', isEncrypted: true };
+            return { ...m, displayContent: 'Encrypted message', isEncrypted: true };
           }
           const plain = await decryptMessage(raw, privKey, peerPubKey);
           return { ...m, displayContent: plain, isEncrypted: true };
@@ -133,22 +135,16 @@ export default function ChatScreen() {
   }, [loadChat]);
 
   useEffect(() => {
-    if (!canUseE2ee) setE2eeEnabled(false);
-  }, [canUseE2ee]);
-
-  useEffect(() => {
     if (!otherUserId || request) return;
     let active = true;
-
     const fallback = [
       otherProfile?.now_playing_track
-        ? `Saw you're spinning ${otherProfile.now_playing_track} — what's your top track right now?`
-        : 'Hey! Our vibe tags line up — what are you locked into this week?',
-      'Squad up for a quick match or chill in a room later?',
-      'Drop one song, show, or game you’d rate 5/5.',
+        ? `What do you think of ${otherProfile.now_playing_track}?`
+        : 'What are you listening to or playing this week?',
+      'Want to hop in a quick room later?',
+      'Drop one track or game worth checking out.',
     ];
     setSmartIcebreakers(fallback);
-
     supabase.functions
       .invoke('smart-icebreakers', { body: { targetUserId: otherUserId } })
       .then(({ data, error }) => {
@@ -156,41 +152,23 @@ export default function ChatScreen() {
         setSmartIcebreakers(data.icebreakers);
       })
       .catch(() => {});
-
     return () => {
       active = false;
     };
   }, [otherUserId, request, otherProfile?.now_playing_track]);
 
-  const endCall = useCallback(() => {
+  const teardownMedia = useCallback(() => {
     pcRef.current?.close();
     pcRef.current = null;
     localStreamRef.current?.getTracks().forEach((t) => t.stop());
     localStreamRef.current = null;
-    if (channelRef.current) {
-      supabase.removeChannel(channelRef.current);
-      channelRef.current = null;
-    }
     setCallMode('none');
     setCallStatus('');
+    setIncomingOffer(null);
   }, []);
 
-  useEffect(() => () => endCall(), [endCall]);
-
-  const startCall = async (mode: 'audio' | 'video') => {
-    if (request?.status !== 'accepted') {
-      Alert.alert('Mutual consent required', 'Both users must accept before calling.');
-      return;
-    }
-    if (Platform.OS !== 'web' || typeof window === 'undefined' || !navigator.mediaDevices) {
-      Alert.alert('Call signaling ready', 'Browser WebRTC active on web; add LiveKit/Agora for native.');
-      return;
-    }
-
-    try {
-      setCallMode(mode);
-      setCallStatus('Requesting media...');
-
+  const createPeer = useCallback(
+    async (mode: 'audio' | 'video') => {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: true,
         video: mode === 'video',
@@ -209,71 +187,114 @@ export default function ChatScreen() {
           remoteVideoRef.current.srcObject = event.streams[0];
         }
       };
-
-      const roomId = [userId, otherUserId].sort().join(':');
-      const channel = supabase.channel(`vybe-call:${roomId}`);
-      channelRef.current = channel;
-
       pc.onicecandidate = (event) => {
-        if (event.candidate) {
-          channel.send({
+        if (event.candidate && channelRef.current) {
+          channelRef.current.send({
             type: 'broadcast',
             event: 'ice',
             payload: { from: userId, candidate: event.candidate },
           });
         }
       };
+      return pc;
+    },
+    [userId]
+  );
 
-      channel
-        .on('broadcast', { event: 'offer' }, async ({ payload }: any) => {
-          if (payload.from === userId) return;
-          setCallStatus('Incoming call...');
-          await pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
-          const answer = await pc.createAnswer();
-          await pc.setLocalDescription(answer);
-          channel.send({
-            type: 'broadcast',
-            event: 'answer',
-            payload: { from: userId, sdp: answer },
-          });
-          setCallStatus('Connected');
-        })
-        .on('broadcast', { event: 'answer' }, async ({ payload }: any) => {
-          if (payload.from === userId) return;
-          await pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
-          setCallStatus('Connected');
-        })
-        .on('broadcast', { event: 'ice' }, async ({ payload }: any) => {
-          if (payload.from === userId || !payload.candidate) return;
-          await pc.addIceCandidate(new RTCIceCandidate(payload.candidate));
-        })
-        .subscribe(async (status) => {
-          if (status === 'SUBSCRIBED') {
-            setCallStatus('Calling...');
-            const offer = await pc.createOffer();
-            await pc.setLocalDescription(offer);
-            channel.send({
-              type: 'broadcast',
-              event: 'offer',
-              payload: { from: userId, sdp: offer, mode },
-            });
-          }
-        });
+  // Persistent call signaling channel so incoming calls ALWAYS ring
+  useEffect(() => {
+    if (!userId || !otherUserId) return;
+    const roomId = [userId, otherUserId].sort().join(':');
+    const channel = supabase
+      .channel(`vybe-call:${roomId}`)
+      .on('broadcast', { event: 'offer' }, ({ payload }: any) => {
+        if (payload.from === userId) return;
+        setIncomingOffer({ sdp: payload.sdp, mode: payload.mode || 'audio' });
+        setCallStatus('Incoming call');
+      })
+      .on('broadcast', { event: 'answer' }, async ({ payload }: any) => {
+        if (payload.from === userId || !pcRef.current) return;
+        await pcRef.current.setRemoteDescription(new RTCSessionDescription(payload.sdp));
+        setCallStatus('Connected');
+      })
+      .on('broadcast', { event: 'ice' }, async ({ payload }: any) => {
+        if (payload.from === userId || !payload.candidate || !pcRef.current) return;
+        try {
+          await pcRef.current.addIceCandidate(new RTCIceCandidate(payload.candidate));
+        } catch {
+          // ignore early ICE
+        }
+      })
+      .on('broadcast', { event: 'hangup' }, ({ payload }: any) => {
+        if (payload.from === userId) return;
+        teardownMedia();
+      })
+      .subscribe();
+
+    channelRef.current = channel;
+    return () => {
+      teardownMedia();
+      supabase.removeChannel(channel);
+      channelRef.current = null;
+    };
+  }, [userId, otherUserId, teardownMedia]);
+
+  const startCall = async (mode: 'audio' | 'video') => {
+    if (request?.status !== 'accepted') {
+      Alert.alert('Mutual consent required', 'Both users must accept before calling.');
+      return;
+    }
+    if (Platform.OS !== 'web' || typeof window === 'undefined' || !navigator.mediaDevices) {
+      Alert.alert('WebRTC active on web', 'Open on a browser with mic/camera permission.');
+      return;
+    }
+    try {
+      setCallMode(mode);
+      setCallStatus('Calling...');
+      const pc = await createPeer(mode);
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      await channelRef.current?.send({
+        type: 'broadcast',
+        event: 'offer',
+        payload: { from: userId, sdp: offer, mode },
+      });
     } catch (err: any) {
-      Alert.alert('Call Failed', err?.message || 'Could not start call.');
-      endCall();
+      Alert.alert('Call failed', err?.message || 'Could not start call.');
+      teardownMedia();
     }
   };
 
-  const toggleE2ee = () => {
-    if (!canUseE2ee) {
-      Alert.alert(
-        'Encryption unavailable',
-        'Both you and this user need browser E2EE keys active before locking DMs.'
-      );
-      return;
+  const acceptIncomingCall = async () => {
+    if (!incomingOffer) return;
+    try {
+      const mode = incomingOffer.mode;
+      setCallMode(mode);
+      setCallStatus('Connecting...');
+      const pc = await createPeer(mode);
+      await pc.setRemoteDescription(new RTCSessionDescription(incomingOffer.sdp));
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      await channelRef.current?.send({
+        type: 'broadcast',
+        event: 'answer',
+        payload: { from: userId, sdp: answer },
+      });
+      setIncomingOffer(null);
+      setCallStatus('Connected');
+    } catch (err: any) {
+      Alert.alert('Answer failed', err?.message || 'Could not join call.');
+      teardownMedia();
     }
-    setE2eeEnabled((prev) => !prev);
+  };
+
+  const endCall = () => {
+    channelRef.current?.send({
+      type: 'broadcast',
+      event: 'hangup',
+      payload: { from: userId },
+    });
+    teardownMedia();
   };
 
   const handleSend = async () => {
@@ -283,8 +304,9 @@ export default function ChatScreen() {
 
     setSending(true);
     try {
+      // Permanently encrypted whenever keys are available
       let outboundContent = text;
-      if (e2eeEnabled && myPrivateKey && otherProfile?.public_key) {
+      if (myPrivateKey && otherProfile?.public_key) {
         outboundContent = await encryptMessage(text, myPrivateKey, otherProfile.public_key);
       }
 
@@ -307,7 +329,7 @@ export default function ChatScreen() {
       setDraft('');
       await loadChat();
     } catch (err: any) {
-      Alert.alert('Send Failed', err?.message || 'Could not send message.');
+      Alert.alert('Send failed', err?.message || 'Could not send message.');
     } finally {
       setSending(false);
     }
@@ -315,31 +337,25 @@ export default function ChatScreen() {
 
   const handleRespond = async (status: 'accepted' | 'declined') => {
     if (!request) return;
-    try {
-      const { error } = await supabase
-        .from('connection_requests')
-        .update({ status })
-        .eq('id', request.id);
-      if (error) throw error;
-
-      if (status === 'accepted') {
-        const { error: msgErr } = await supabase.from('messages').insert({
-          request_id: request.id,
-          sender_id: request.sender_id,
-          content: request.first_message,
-        });
-        if (msgErr) throw msgErr;
-      }
-      await loadChat();
-    } catch (err: any) {
-      Alert.alert('Error', err?.message || 'Could not update request.');
+    const { error } = await supabase.from('connection_requests').update({ status }).eq('id', request.id);
+    if (error) {
+      Alert.alert('Error', error.message);
+      return;
     }
+    if (status === 'accepted') {
+      await supabase.from('messages').insert({
+        request_id: request.id,
+        sender_id: request.sender_id,
+        content: request.first_message,
+      });
+    }
+    await loadChat();
   };
 
   if (loading) {
     return (
       <View style={[styles.container, styles.center]}>
-        <ActivityIndicator color="#00A884" size="large" />
+        <ActivityIndicator color={VYBE_THEME.colors.accent} size="large" />
       </View>
     );
   }
@@ -347,63 +363,67 @@ export default function ChatScreen() {
   const isReceiverPending = request?.status === 'pending' && request?.receiver_id === userId;
   const isAccepted = request?.status === 'accepted';
   const otherLabel = otherProfile?.display_name || otherProfile?.username || 'Chat';
-
-  const pendingPreview = (() => {
-    const raw = String(request?.first_message || '');
-    if (!raw.startsWith('e2ee:')) return raw;
-    const matched = messages.find((m) => m.content === raw);
-    return matched?.displayContent || '[Encrypted intro message]';
-  })();
+  const isLocked = Boolean(myPrivateKey && otherProfile?.public_key);
 
   return (
     <View style={styles.container}>
+      {/* Header */}
       <View style={styles.header}>
-        <TouchableOpacity onPress={() => router.back()}>
-          <Ionicons name="arrow-back" size={22} color="#E9EDEF" />
+        <TouchableOpacity onPress={() => router.back()} style={styles.iconBtn}>
+          <Ionicons name="chevron-back" size={24} color={VYBE_THEME.colors.text} />
         </TouchableOpacity>
-        <TouchableOpacity
-          style={styles.headerInfo}
-          onPress={() => router.push(`/user/${otherUserId}`)}
-        >
-          <Text style={styles.title} numberOfLines={1}>
-            {otherLabel}
-          </Text>
-          <Text style={styles.subtitle}>tap for contact info</Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          onPress={toggleE2ee}
-          style={[
-            styles.lockBtn,
-            e2eeEnabled && styles.lockBtnActive,
-            !canUseE2ee && styles.lockBtnDisabled,
-          ]}
-        >
-          <Ionicons
-            name={e2eeEnabled ? 'lock-closed' : 'lock-open-outline'}
-            size={15}
-            color={e2eeEnabled ? '#00A884' : '#8696A0'}
-          />
-          <Text style={[styles.lockText, e2eeEnabled && { color: '#00A884' }]}>
-            {e2eeEnabled ? 'E2EE' : 'Off'}
-          </Text>
+        <TouchableOpacity style={styles.headerInfo} onPress={() => router.push(`/user/${otherUserId}`)}>
+          <View style={styles.nameRow}>
+            <Text style={styles.title} numberOfLines={1}>
+              {otherLabel}
+            </Text>
+            {isLocked && (
+              <Ionicons name="lock-closed" size={13} color={VYBE_THEME.colors.accent} />
+            )}
+          </View>
+          <Text style={styles.subtitle}>Tap for contact info</Text>
         </TouchableOpacity>
 
         {isAccepted && (
           <View style={styles.callActions}>
             <TouchableOpacity style={styles.callBtn} onPress={() => startCall('audio')}>
-              <Ionicons name="call" size={16} color="#E9EDEF" />
+              <Ionicons name="call-outline" size={18} color={VYBE_THEME.colors.text} />
             </TouchableOpacity>
             <TouchableOpacity style={styles.callBtn} onPress={() => startCall('video')}>
-              <Ionicons name="videocam" size={16} color="#E9EDEF" />
+              <Ionicons name="videocam-outline" size={18} color={VYBE_THEME.colors.text} />
             </TouchableOpacity>
           </View>
         )}
-        <TouchableOpacity onPress={() => setSafetyOpen(true)} style={styles.safetyBtn}>
-          <Ionicons name="ellipsis-vertical" size={18} color="#E9EDEF" />
+        <TouchableOpacity onPress={() => setSafetyOpen(true)} style={styles.iconBtn}>
+          <Ionicons name="ellipsis-vertical" size={19} color={VYBE_THEME.colors.text} />
         </TouchableOpacity>
       </View>
 
+      {/* Incoming Call Banner */}
+      {incomingOffer && callMode === 'none' && (
+        <View style={styles.incomingBanner}>
+          <View style={styles.inlineRow}>
+            <Ionicons
+              name={incomingOffer.mode === 'video' ? 'videocam' : 'call'}
+              size={18}
+              color={VYBE_THEME.colors.accent}
+            />
+            <Text style={styles.callStatusText}>
+              Incoming {incomingOffer.mode} call from {otherLabel}
+            </Text>
+          </View>
+          <View style={styles.row}>
+            <TouchableOpacity style={styles.acceptBtn} onPress={acceptIncomingCall}>
+              <Text style={styles.acceptText}>Answer</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.declineBtn} onPress={endCall}>
+              <Text style={styles.declineText}>Decline</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      )}
+
+      {/* Active Call Banner */}
       {callMode !== 'none' && (
         <View style={styles.callBanner}>
           <Text style={styles.callStatusText}>
@@ -416,18 +436,27 @@ export default function ChatScreen() {
             </View>
           )}
           <TouchableOpacity style={styles.hangupBtn} onPress={endCall}>
-            <Text style={styles.hangupText}>End Call</Text>
+            <Ionicons name="call" size={15} color="#FFFFFF" />
+            <Text style={styles.hangupText}>End</Text>
           </TouchableOpacity>
         </View>
       )}
 
+      {/* Messages */}
       <ScrollView style={styles.messages} contentContainerStyle={{ padding: 14 }}>
+        {isLocked && (
+          <View style={styles.e2eeNotice}>
+            <Ionicons name="lock-closed" size={12} color={VYBE_THEME.colors.accent} />
+            <Text style={styles.e2eeNoticeText}>Messages are end-to-end encrypted</Text>
+          </View>
+        )}
+
         {request?.status === 'pending' && (
           <View style={styles.requestCard}>
             <Text style={styles.requestLabel}>
-              {isReceiverPending ? 'Connection Request' : 'Waiting for mutual accept'}
+              {isReceiverPending ? 'CONNECTION REQUEST' : 'WAITING FOR ACCEPT'}
             </Text>
-            <Text style={styles.requestBody}>“{pendingPreview}”</Text>
+            <Text style={styles.requestBody}>{request.first_message}</Text>
             {isReceiverPending ? (
               <View style={styles.row}>
                 <TouchableOpacity style={styles.acceptBtn} onPress={() => handleRespond('accepted')}>
@@ -438,15 +467,9 @@ export default function ChatScreen() {
                 </TouchableOpacity>
               </View>
             ) : (
-              <Text style={styles.hint}>
-                One-message rule active: full chat and calls unlock after they accept.
-              </Text>
+              <Text style={styles.hint}>Chat and calls unlock once accepted.</Text>
             )}
           </View>
-        )}
-
-        {request?.status === 'declined' && (
-          <Text style={styles.hint}>This connection request was declined.</Text>
         )}
 
         {messages.map((m) => {
@@ -457,7 +480,6 @@ export default function ChatScreen() {
               {m.isEncrypted && (
                 <View style={styles.cipherRow}>
                   <Ionicons name="lock-closed" size={10} color="#A7F3D0" />
-                  <Text style={styles.cipherLabel}>Encrypted</Text>
                 </View>
               )}
             </View>
@@ -474,7 +496,8 @@ export default function ChatScreen() {
         >
           {smartIcebreakers.map((line, i) => (
             <TouchableOpacity key={i} onPress={() => setDraft(line)} style={styles.icebreakerChip}>
-              <Text style={styles.icebreakerText}>✨ {line}</Text>
+              <Ionicons name="sparkles-outline" size={13} color={VYBE_THEME.colors.accent} />
+              <Text style={styles.icebreakerText}>{line}</Text>
             </TouchableOpacity>
           ))}
         </ScrollView>
@@ -486,16 +509,8 @@ export default function ChatScreen() {
             style={styles.input}
             value={draft}
             onChangeText={setDraft}
-            placeholder={
-              !request
-                ? e2eeEnabled
-                  ? 'Send encrypted intro...'
-                  : 'Send your 1 intro message...'
-                : e2eeEnabled
-                  ? 'Encrypted message...'
-                  : 'Message'
-            }
-            placeholderTextColor="#8696A0"
+            placeholder={!request ? 'Send an intro message...' : 'Message'}
+            placeholderTextColor={VYBE_THEME.colors.textMuted}
           />
           <TouchableOpacity style={styles.sendBtn} onPress={handleSend} disabled={sending}>
             <Ionicons name="send" size={18} color="#000000" />
@@ -518,105 +533,129 @@ export default function ChatScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#0B141A' },
+  container: { flex: 1, backgroundColor: VYBE_THEME.colors.bg },
   center: { justifyContent: 'center', alignItems: 'center' },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 8,
     paddingTop: 50,
-    paddingHorizontal: 14,
+    paddingHorizontal: 12,
     paddingBottom: 12,
-    backgroundColor: '#202C33',
+    backgroundColor: VYBE_THEME.colors.surfaceElevated,
+    borderBottomWidth: 1,
+    borderBottomColor: VYBE_THEME.colors.border,
   },
+  iconBtn: { padding: 4 },
   headerInfo: { flex: 1 },
-  title: { color: '#E9EDEF', fontSize: 16, fontWeight: '700' },
-  subtitle: { color: '#8696A0', fontSize: 11 },
-  lockBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: '#111B21',
-    borderWidth: 1,
-    borderColor: '#2A3942',
-    paddingHorizontal: 9,
-    paddingVertical: 5,
-    borderRadius: 14,
-  },
-  lockBtnActive: { borderColor: '#00A884', backgroundColor: '#0E241E' },
-  lockBtnDisabled: { opacity: 0.6 },
-  lockText: { color: '#8696A0', fontSize: 11, fontWeight: '800' },
+  nameRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  title: { color: VYBE_THEME.colors.text, fontSize: 16, fontWeight: '700' },
+  subtitle: { color: VYBE_THEME.colors.textSecondary, fontSize: 11 },
   callActions: { flexDirection: 'row', gap: 6 },
   callBtn: {
-    backgroundColor: '#111B21',
+    backgroundColor: VYBE_THEME.colors.surface,
     padding: 8,
     borderRadius: 18,
+    borderWidth: 1,
+    borderColor: VYBE_THEME.colors.border,
   },
-  safetyBtn: { padding: 4 },
-  callBanner: {
-    backgroundColor: '#0E241E',
+  incomingBanner: {
+    backgroundColor: VYBE_THEME.colors.surfaceElevated,
     borderBottomWidth: 1,
-    borderBottomColor: '#00A884',
+    borderBottomColor: VYBE_THEME.colors.accent,
+    padding: 14,
+    gap: 10,
+    alignItems: 'center',
+  },
+  callBanner: {
+    backgroundColor: '#0C241E',
+    borderBottomWidth: 1,
+    borderBottomColor: VYBE_THEME.colors.accent,
     padding: 14,
     alignItems: 'center',
     gap: 10,
   },
-  callStatusText: { color: '#00A884', fontWeight: '800', fontSize: 13 },
+  inlineRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  callStatusText: { color: VYBE_THEME.colors.text, fontWeight: '700', fontSize: 13 },
   videoRow: { flexDirection: 'row', gap: 10 },
-  hangupBtn: { backgroundColor: '#EF4444', paddingHorizontal: 18, paddingVertical: 8, borderRadius: 20 },
-  hangupText: { color: '#FFFFFF', fontWeight: '800', fontSize: 13 },
-  messages: { flex: 1 },
-  requestCard: {
-    backgroundColor: '#111B21',
-    borderWidth: 1,
-    borderColor: '#222E35',
-    borderRadius: 14,
-    padding: 16,
-    marginBottom: 16,
+  hangupBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: VYBE_THEME.colors.danger,
+    paddingHorizontal: 18,
+    paddingVertical: 8,
+    borderRadius: 20,
   },
-  requestLabel: { color: '#00A884', fontSize: 12, fontWeight: '700', marginBottom: 6 },
-  requestBody: { color: '#E9EDEF', fontSize: 15, marginBottom: 12 },
+  hangupText: { color: '#FFFFFF', fontWeight: '700', fontSize: 13 },
+  messages: { flex: 1 },
+  e2eeNotice: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: VYBE_THEME.colors.accentSoft,
+    alignSelf: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+    marginBottom: 14,
+  },
+  e2eeNoticeText: { color: VYBE_THEME.colors.accent, fontSize: 11, fontWeight: '600' },
+  requestCard: {
+    backgroundColor: VYBE_THEME.colors.surface,
+    borderWidth: 1,
+    borderColor: VYBE_THEME.colors.border,
+    borderRadius: 16,
+    padding: 16,
+    marginBottom: 14,
+    gap: 8,
+  },
+  requestLabel: { color: VYBE_THEME.colors.accent, fontSize: 11, fontWeight: '800', letterSpacing: 0.6 },
+  requestBody: { color: VYBE_THEME.colors.text, fontSize: 15 },
   row: { flexDirection: 'row', gap: 10 },
-  acceptBtn: { backgroundColor: '#00A884', paddingVertical: 10, paddingHorizontal: 18, borderRadius: 20 },
-  acceptText: { color: '#000000', fontWeight: '800' },
-  declineBtn: { borderWidth: 1, borderColor: '#EF4444', paddingVertical: 10, paddingHorizontal: 18, borderRadius: 20 },
-  declineText: { color: '#EF4444', fontWeight: '800' },
-  hint: { color: '#8696A0', fontSize: 13 },
-  bubble: { maxWidth: '80%', padding: 11, borderRadius: 12, marginBottom: 8 },
-  bubbleMine: { alignSelf: 'flex-end', backgroundColor: '#005C4B', borderTopRightRadius: 2 },
-  bubbleOther: { alignSelf: 'flex-start', backgroundColor: '#202C33', borderTopLeftRadius: 2 },
-  bubbleText: { color: '#E9EDEF', fontSize: 14, lineHeight: 20 },
-  cipherRow: { flexDirection: 'row', alignItems: 'center', gap: 3, marginTop: 4, alignSelf: 'flex-end' },
-  cipherLabel: { fontSize: 10, fontWeight: '700', color: '#A7F3D0' },
+  acceptBtn: { backgroundColor: VYBE_THEME.colors.accent, paddingVertical: 9, paddingHorizontal: 18, borderRadius: 20 },
+  acceptText: { color: '#000000', fontWeight: '800', fontSize: 13 },
+  declineBtn: { borderWidth: 1, borderColor: VYBE_THEME.colors.danger, paddingVertical: 9, paddingHorizontal: 18, borderRadius: 20 },
+  declineText: { color: VYBE_THEME.colors.danger, fontWeight: '700', fontSize: 13 },
+  hint: { color: VYBE_THEME.colors.textSecondary, fontSize: 12 },
+  bubble: { maxWidth: '80%', paddingHorizontal: 13, paddingVertical: 9, borderRadius: 14, marginBottom: 8 },
+  bubbleMine: { alignSelf: 'flex-end', backgroundColor: VYBE_THEME.colors.surfaceBubbleOut, borderTopRightRadius: 3 },
+  bubbleOther: { alignSelf: 'flex-start', backgroundColor: VYBE_THEME.colors.surfaceBubbleIn, borderTopLeftRadius: 3 },
+  bubbleText: { color: VYBE_THEME.colors.text, fontSize: 14, lineHeight: 20 },
+  cipherRow: { marginTop: 3, alignSelf: 'flex-end' },
   icebreakerScroll: { maxHeight: 46, paddingHorizontal: 12, marginBottom: 4 },
   icebreakerRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
   icebreakerChip: {
-    backgroundColor: '#111B21',
-    borderColor: '#222E35',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: VYBE_THEME.colors.surface,
+    borderColor: VYBE_THEME.colors.border,
     borderWidth: 1,
     borderRadius: 16,
     paddingHorizontal: 12,
     paddingVertical: 7,
   },
-  icebreakerText: { color: '#00A884', fontSize: 12, fontWeight: '700' },
+  icebreakerText: { color: VYBE_THEME.colors.text, fontSize: 12, fontWeight: '600' },
   composer: {
     flexDirection: 'row',
     gap: 8,
     padding: 10,
-    backgroundColor: '#0B141A',
+    backgroundColor: VYBE_THEME.colors.bg,
     alignItems: 'center',
   },
   input: {
     flex: 1,
-    backgroundColor: '#2A3942',
-    color: '#E9EDEF',
+    backgroundColor: VYBE_THEME.colors.surfaceElevated,
+    color: VYBE_THEME.colors.text,
     paddingHorizontal: 16,
     paddingVertical: 11,
     borderRadius: 24,
     fontSize: 15,
   },
   sendBtn: {
-    backgroundColor: '#00A884',
+    backgroundColor: VYBE_THEME.colors.accent,
     width: 44,
     height: 44,
     borderRadius: 22,

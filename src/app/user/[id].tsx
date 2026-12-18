@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -8,22 +8,14 @@ import {
   ActivityIndicator,
   Image,
   Alert,
+  Modal,
+  Animated,
 } from 'react-native';
 import { useLocalSearchParams, router } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { supabase } from '../../../lib/supabase';
 import SafetyModal from '../../components/SafetyModal';
-
-const WA = {
-  bg: '#0B141A',
-  surface: '#111B21',
-  surfaceAlt: '#202C33',
-  accent: '#00A884',
-  text: '#E9EDEF',
-  muted: '#8696A0',
-  border: '#222E35',
-  danger: '#EF4444',
-};
+import { VYBE_THEME } from '../../constants/vybeTheme';
 
 export default function UserProfileScreen() {
   const { id: targetId } = useLocalSearchParams<{ id: string }>();
@@ -34,10 +26,29 @@ export default function UserProfileScreen() {
   const [storyCount, setStoryCount] = useState(0);
   const [safetyOpen, setSafetyOpen] = useState(false);
 
+  // Full-screen media viewer for banner & avatar
+  const [viewerMedia, setViewerMedia] = useState<{ uri: string; title: string } | null>(null);
+  const fadeAnim = useRef(new Animated.Value(0)).current;
+
+  const openViewer = (uri?: string | null, title = 'Photo') => {
+    if (!uri) return;
+    setViewerMedia({ uri, title });
+    fadeAnim.setValue(0);
+    Animated.timing(fadeAnim, { toValue: 1, duration: 220, useNativeDriver: true }).start();
+  };
+
+  const closeViewer = () => {
+    Animated.timing(fadeAnim, { toValue: 0, duration: 160, useNativeDriver: true }).start(() =>
+      setViewerMedia(null)
+    );
+  };
+
   const loadProfile = useCallback(async () => {
     if (!targetId) return;
     try {
-      const { data: { user } } = await supabase.auth.getUser();
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
       if (!user) {
         router.replace('/auth');
         return;
@@ -75,7 +86,7 @@ export default function UserProfileScreen() {
   if (loading) {
     return (
       <View style={[styles.container, styles.center]}>
-        <ActivityIndicator color={WA.accent} size="large" />
+        <ActivityIndicator color={VYBE_THEME.colors.accent} size="large" />
       </View>
     );
   }
@@ -83,94 +94,115 @@ export default function UserProfileScreen() {
   if (!profile) {
     return (
       <View style={[styles.container, styles.center]}>
-        <Text style={{ color: WA.muted, fontSize: 15 }}>Profile not found.</Text>
-        <TouchableOpacity style={styles.backFallback} onPress={() => router.back()}>
-          <Text style={{ color: WA.accent, fontWeight: '700' }}>Go back</Text>
-        </TouchableOpacity>
+        <Ionicons name="person-circle-outline" size={48} color={VYBE_THEME.colors.textMuted} />
+        <Text style={styles.emptyText}>Profile not found</Text>
       </View>
     );
   }
 
   const isMe = userId === profile.id;
-  const displayName = profile.display_name || profile.username || 'VYBE Member';
-  const tags: string[] = [
-    ...(Array.isArray(profile.vibe_tags) ? profile.vibe_tags : []),
-    ...(Array.isArray(profile.interests) ? profile.interests : []),
-    ...(Array.isArray(profile.game_tags) ? profile.game_tags : []),
-  ];
+  const displayName = profile.display_name || profile.username || 'Member';
+  const bannerUrl = profile.banner_url || profile.cover_url || null;
+  const tags: string[] = Array.from(
+    new Set([
+      ...(Array.isArray(profile.vibe_tags) ? profile.vibe_tags : []),
+      ...(Array.isArray(profile.interests) ? profile.interests : []),
+      ...(Array.isArray(profile.game_tags) ? profile.game_tags : []),
+    ])
+  );
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={{ paddingBottom: 48 }}>
-      {/* WhatsApp Top Nav */}
+      {/* Top Bar */}
       <View style={styles.topBar}>
         <TouchableOpacity onPress={() => router.back()} style={styles.iconBtn}>
-          <Ionicons name="arrow-back" size={24} color={WA.text} />
+          <Ionicons name="chevron-back" size={24} color={VYBE_THEME.colors.text} />
         </TouchableOpacity>
         <Text style={styles.topTitle}>Contact info</Text>
         {!isMe ? (
           <TouchableOpacity onPress={() => setSafetyOpen(true)} style={styles.iconBtn}>
-            <Ionicons name="ellipsis-vertical" size={20} color={WA.text} />
+            <Ionicons name="ellipsis-vertical" size={20} color={VYBE_THEME.colors.text} />
           </TouchableOpacity>
         ) : (
           <View style={{ width: 32 }} />
         )}
       </View>
 
-      {/* Hero Avatar Card */}
-      <View style={styles.heroCard}>
-        {profile.avatar_url ? (
-          <Image source={{ uri: profile.avatar_url }} style={styles.heroAvatar} />
+      {/* Tappable Banner */}
+      <TouchableOpacity
+        activeOpacity={0.9}
+        onPress={() => openViewer(bannerUrl, `${displayName}'s banner`)}
+        style={styles.bannerWrap}
+      >
+        {bannerUrl ? (
+          <Image source={{ uri: bannerUrl }} style={styles.bannerImg} />
         ) : (
-          <View style={styles.heroFallback}>
-            <Text style={styles.heroInitial}>{displayName[0]?.toUpperCase() || 'V'}</Text>
-          </View>
+          <View style={styles.bannerFallback} />
         )}
+        <View style={styles.bannerHint}>
+          <Ionicons name="expand-outline" size={14} color="#FFFFFF" />
+        </View>
+      </TouchableOpacity>
+
+      {/* Avatar Overlapping Banner */}
+      <View style={styles.identityBlock}>
+        <TouchableOpacity
+          activeOpacity={0.9}
+          onPress={() => openViewer(profile.avatar_url, `${displayName}'s photo`)}
+          style={styles.avatarRing}
+        >
+          {profile.avatar_url ? (
+            <Image source={{ uri: profile.avatar_url }} style={styles.avatarImg} />
+          ) : (
+            <View style={styles.avatarFallback}>
+              <Text style={styles.avatarInitial}>{displayName[0]?.toUpperCase() || 'V'}</Text>
+            </View>
+          )}
+        </TouchableOpacity>
+
         <Text style={styles.displayName}>{displayName}</Text>
         <Text style={styles.handle}>@{profile.username || 'vyber'}</Text>
 
-        {/* Quick Actions (Message / Audio / Video) */}
         {!isMe && (
-          <View style={styles.quickRow}>
+          <View style={styles.actionRow}>
             <TouchableOpacity
-              style={styles.quickBtn}
+              style={styles.actionCard}
               onPress={() => router.push(`/chat/${profile.id}`)}
             >
-              <Ionicons name="chatbubble-ellipses" size={22} color={WA.accent} />
-              <Text style={styles.quickLabel}>Message</Text>
+              <Ionicons name="chatbubble-outline" size={20} color={VYBE_THEME.colors.accent} />
+              <Text style={styles.actionLabel}>Message</Text>
             </TouchableOpacity>
             <TouchableOpacity
-              style={styles.quickBtn}
+              style={styles.actionCard}
               onPress={() => router.push(`/chat/${profile.id}`)}
             >
-              <Ionicons name="call" size={22} color={WA.accent} />
-              <Text style={styles.quickLabel}>Audio</Text>
+              <Ionicons name="call-outline" size={20} color={VYBE_THEME.colors.accent} />
+              <Text style={styles.actionLabel}>Audio</Text>
             </TouchableOpacity>
             <TouchableOpacity
-              style={styles.quickBtn}
+              style={styles.actionCard}
               onPress={() => router.push(`/chat/${profile.id}`)}
             >
-              <Ionicons name="videocam" size={22} color={WA.accent} />
-              <Text style={styles.quickLabel}>Video</Text>
+              <Ionicons name="videocam-outline" size={20} color={VYBE_THEME.colors.accent} />
+              <Text style={styles.actionLabel}>Video</Text>
             </TouchableOpacity>
           </View>
         )}
       </View>
 
-      {/* About / Bio */}
-      <View style={styles.section}>
-        <Text style={styles.sectionLabel}>About</Text>
-        <Text style={styles.sectionValue}>
-          {profile.bio || 'Hey there! I am using VYBE.'}
-        </Text>
+      {/* About */}
+      <View style={styles.card}>
+        <Text style={styles.cardLabel}>ABOUT</Text>
+        <Text style={styles.cardBody}>{profile.bio || 'No bio added yet.'}</Text>
       </View>
 
       {/* Now Playing */}
       {profile.now_playing_track ? (
-        <View style={styles.section}>
-          <Text style={styles.sectionLabel}>Now Playing</Text>
-          <View style={styles.musicRow}>
-            <Ionicons name="musical-notes" size={18} color={WA.accent} />
-            <Text style={styles.sectionValue}>
+        <View style={styles.card}>
+          <Text style={styles.cardLabel}>NOW PLAYING</Text>
+          <View style={styles.inlineRow}>
+            <Ionicons name="musical-notes-outline" size={18} color={VYBE_THEME.colors.accent} />
+            <Text style={styles.cardBody}>
               {profile.now_playing_track}
               {profile.now_playing_artist ? ` · ${profile.now_playing_artist}` : ''}
             </Text>
@@ -178,50 +210,64 @@ export default function UserProfileScreen() {
         </View>
       ) : null}
 
-      {/* Media & Activity Counts */}
-      <View style={styles.section}>
-        <Text style={styles.sectionLabel}>Posts & Active Stories</Text>
-        <View style={styles.statsRow}>
-          <View style={styles.statBox}>
-            <Text style={styles.statNum}>{postCount}</Text>
-            <Text style={styles.statCaption}>Posts</Text>
-          </View>
-          <View style={styles.statBox}>
-            <Text style={styles.statNum}>{storyCount}</Text>
-            <Text style={styles.statCaption}>24h Stories</Text>
-          </View>
-          {profile.age ? (
-            <View style={styles.statBox}>
-              <Text style={styles.statNum}>{profile.age}</Text>
-              <Text style={styles.statCaption}>Age</Text>
-            </View>
-          ) : null}
+      {/* Stats */}
+      <View style={styles.statsCard}>
+        <View style={styles.statItem}>
+          <Text style={styles.statValue}>{postCount}</Text>
+          <Text style={styles.statLabel}>Posts</Text>
         </View>
+        <View style={styles.statDivider} />
+        <View style={styles.statItem}>
+          <Text style={styles.statValue}>{storyCount}</Text>
+          <Text style={styles.statLabel}>Stories</Text>
+        </View>
+        {profile.age ? (
+          <>
+            <View style={styles.statDivider} />
+            <View style={styles.statItem}>
+              <Text style={styles.statValue}>{profile.age}</Text>
+              <Text style={styles.statLabel}>Age</Text>
+            </View>
+          </>
+        ) : null}
       </View>
 
-      {/* Vibe Tags */}
+      {/* Tags */}
       {tags.length > 0 && (
-        <View style={styles.section}>
-          <Text style={styles.sectionLabel}>Vibes & Interests</Text>
+        <View style={styles.card}>
+          <Text style={styles.cardLabel}>INTERESTS</Text>
           <View style={styles.tagWrap}>
-            {Array.from(new Set(tags)).slice(0, 12).map((tag) => (
+            {tags.slice(0, 12).map((tag) => (
               <View key={tag} style={styles.tagPill}>
-                <Text style={styles.tagText}>#{tag}</Text>
+                <Text style={styles.tagText}>{tag}</Text>
               </View>
             ))}
           </View>
         </View>
       )}
 
-      {/* Safety Actions */}
+      {/* Safety */}
       {!isMe && (
-        <View style={styles.section}>
-          <TouchableOpacity style={styles.dangerRow} onPress={() => setSafetyOpen(true)}>
-            <Ionicons name="ban-outline" size={20} color={WA.danger} />
-            <Text style={styles.dangerText}>Block or report {displayName}</Text>
-          </TouchableOpacity>
-        </View>
+        <TouchableOpacity style={styles.dangerCard} onPress={() => setSafetyOpen(true)}>
+          <Ionicons name="shield-outline" size={19} color={VYBE_THEME.colors.danger} />
+          <Text style={styles.dangerText}>Block or report {displayName}</Text>
+        </TouchableOpacity>
       )}
+
+      {/* Full-Screen Media Lightbox */}
+      <Modal visible={!!viewerMedia} transparent animationType="none" onRequestClose={closeViewer}>
+        <Animated.View style={[styles.lightbox, { opacity: fadeAnim }]}>
+          <View style={styles.lightboxBar}>
+            <Text style={styles.lightboxTitle}>{viewerMedia?.title}</Text>
+            <TouchableOpacity onPress={closeViewer} style={styles.iconBtn}>
+              <Ionicons name="close" size={26} color="#FFFFFF" />
+            </TouchableOpacity>
+          </View>
+          {viewerMedia ? (
+            <Image source={{ uri: viewerMedia.uri }} style={styles.lightboxImg} resizeMode="contain" />
+          ) : null}
+        </Animated.View>
+      </Modal>
 
       <SafetyModal
         visible={safetyOpen}
@@ -238,9 +284,9 @@ export default function UserProfileScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: WA.bg },
-  center: { justifyContent: 'center', alignItems: 'center' },
-  backFallback: { marginTop: 14, padding: 10 },
+  container: { flex: 1, backgroundColor: VYBE_THEME.colors.bg },
+  center: { justifyContent: 'center', alignItems: 'center', gap: 10 },
+  emptyText: { color: VYBE_THEME.colors.textSecondary, fontSize: 14 },
   topBar: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -248,79 +294,109 @@ const styles = StyleSheet.create({
     paddingTop: 50,
     paddingHorizontal: 14,
     paddingBottom: 12,
-    backgroundColor: WA.surfaceAlt,
+    backgroundColor: VYBE_THEME.colors.surfaceElevated,
   },
-  topTitle: { color: WA.text, fontSize: 18, fontWeight: '700' },
+  topTitle: { color: VYBE_THEME.colors.text, fontSize: 17, fontWeight: '700' },
   iconBtn: { padding: 4 },
-  heroCard: {
-    backgroundColor: WA.surface,
-    alignItems: 'center',
-    paddingVertical: 24,
-    paddingHorizontal: 16,
-    borderBottomWidth: 8,
-    borderBottomColor: WA.bg,
+  bannerWrap: { width: '100%', height: 150, position: 'relative', backgroundColor: '#132229' },
+  bannerImg: { width: '100%', height: '100%' },
+  bannerFallback: { flex: 1, backgroundColor: '#132229' },
+  bannerHint: {
+    position: 'absolute',
+    right: 12,
+    bottom: 10,
+    backgroundColor: 'rgba(0,0,0,0.45)',
+    padding: 6,
+    borderRadius: 12,
   },
-  heroAvatar: { width: 120, height: 120, borderRadius: 60, marginBottom: 14 },
-  heroFallback: {
-    width: 120,
-    height: 120,
-    borderRadius: 60,
-    backgroundColor: WA.surfaceAlt,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 14,
+  identityBlock: { alignItems: 'center', marginTop: -54, paddingHorizontal: 16, marginBottom: 14 },
+  avatarRing: {
+    width: 108,
+    height: 108,
+    borderRadius: 54,
+    borderWidth: 4,
+    borderColor: VYBE_THEME.colors.bg,
+    overflow: 'hidden',
+    backgroundColor: VYBE_THEME.colors.surfaceElevated,
+    marginBottom: 10,
   },
-  heroInitial: { color: WA.text, fontSize: 44, fontWeight: '800' },
-  displayName: { color: WA.text, fontSize: 22, fontWeight: '800' },
-  handle: { color: WA.muted, fontSize: 14, marginTop: 2 },
-  quickRow: {
-    flexDirection: 'row',
-    gap: 14,
-    marginTop: 20,
-    width: '100%',
-    justifyContent: 'center',
-  },
-  quickBtn: {
+  avatarImg: { width: '100%', height: '100%' },
+  avatarFallback: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  avatarInitial: { color: VYBE_THEME.colors.text, fontSize: 38, fontWeight: '800' },
+  displayName: { color: VYBE_THEME.colors.text, fontSize: 22, fontWeight: '800' },
+  handle: { color: VYBE_THEME.colors.textSecondary, fontSize: 14, marginTop: 2 },
+  actionRow: { flexDirection: 'row', gap: 10, marginTop: 18, width: '100%' },
+  actionCard: {
     flex: 1,
-    maxWidth: 104,
-    backgroundColor: WA.surfaceAlt,
+    backgroundColor: VYBE_THEME.colors.surface,
+    borderWidth: 1,
+    borderColor: VYBE_THEME.colors.border,
     borderRadius: 14,
     paddingVertical: 12,
     alignItems: 'center',
-    gap: 6,
+    gap: 5,
+  },
+  actionLabel: { color: VYBE_THEME.colors.text, fontSize: 12, fontWeight: '600' },
+  card: {
+    backgroundColor: VYBE_THEME.colors.surface,
+    marginHorizontal: 16,
+    marginBottom: 10,
+    borderRadius: VYBE_THEME.radii.card,
     borderWidth: 1,
-    borderColor: WA.border,
-  },
-  quickLabel: { color: WA.accent, fontSize: 12, fontWeight: '700' },
-  section: {
-    backgroundColor: WA.surface,
+    borderColor: VYBE_THEME.colors.border,
     padding: 16,
-    marginTop: 10,
-    borderTopWidth: 1,
-    borderBottomWidth: 1,
-    borderColor: WA.border,
+    gap: 6,
   },
-  sectionLabel: { color: WA.accent, fontSize: 12, fontWeight: '700', marginBottom: 6 },
-  sectionValue: { color: WA.text, fontSize: 15, lineHeight: 22 },
-  musicRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  statsRow: { flexDirection: 'row', gap: 12, marginTop: 4 },
-  statBox: {
-    flex: 1,
-    backgroundColor: WA.surfaceAlt,
-    borderRadius: 12,
-    padding: 12,
+  cardLabel: { color: VYBE_THEME.colors.accent, fontSize: 11, fontWeight: '800', letterSpacing: 0.8 },
+  cardBody: { color: VYBE_THEME.colors.text, fontSize: 15, lineHeight: 22 },
+  inlineRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  statsCard: {
+    flexDirection: 'row',
+    backgroundColor: VYBE_THEME.colors.surface,
+    marginHorizontal: 16,
+    marginBottom: 10,
+    borderRadius: VYBE_THEME.radii.card,
+    borderWidth: 1,
+    borderColor: VYBE_THEME.colors.border,
+    paddingVertical: 14,
     alignItems: 'center',
   },
-  statNum: { color: WA.text, fontSize: 18, fontWeight: '800' },
-  statCaption: { color: WA.muted, fontSize: 12, marginTop: 2 },
-  tagWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 4 },
+  statItem: { flex: 1, alignItems: 'center' },
+  statValue: { color: VYBE_THEME.colors.text, fontSize: 18, fontWeight: '800' },
+  statLabel: { color: VYBE_THEME.colors.textSecondary, fontSize: 12, marginTop: 2 },
+  statDivider: { width: 1, height: 28, backgroundColor: VYBE_THEME.colors.border },
+  tagWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 2 },
   tagPill: {
-    backgroundColor: WA.surfaceAlt,
+    backgroundColor: VYBE_THEME.colors.surfaceElevated,
+    borderWidth: 1,
+    borderColor: VYBE_THEME.colors.border,
     borderRadius: 999,
     paddingHorizontal: 12,
     paddingVertical: 6,
   },
-  tagText: { color: WA.text, fontSize: 12, fontWeight: '600' },
-  dangerRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 4 },
-  dangerText: { color: WA.danger, fontSize: 15, fontWeight: '700' },
+  tagText: { color: VYBE_THEME.colors.text, fontSize: 12, fontWeight: '600' },
+  dangerCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: VYBE_THEME.colors.surface,
+    marginHorizontal: 16,
+    marginTop: 4,
+    borderRadius: VYBE_THEME.radii.card,
+    borderWidth: 1,
+    borderColor: 'rgba(244, 63, 94, 0.25)',
+    padding: 16,
+  },
+  dangerText: { color: VYBE_THEME.colors.danger, fontSize: 14, fontWeight: '700' },
+  lightbox: { flex: 1, backgroundColor: '#000000', justifyContent: 'space-between' },
+  lightboxBar: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingTop: 50,
+    paddingHorizontal: 16,
+    paddingBottom: 12,
+  },
+  lightboxTitle: { color: '#FFFFFF', fontSize: 16, fontWeight: '700' },
+  lightboxImg: { flex: 1, width: '100%' },
 });
