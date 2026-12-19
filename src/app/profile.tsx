@@ -590,7 +590,7 @@ const styles = StyleSheet.create({
   },
   bannerImg: { width: '100%', height: '100%' },
   bannerFallback: { flex: 1, backgroundColor: '#152A20' },
-  bannerScrim: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(13,13,15,0.32)' },
+  bannerScrim: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(13,13,15,0.32)' },
   bannerBtn: {
     position: 'absolute',
     right: 12,

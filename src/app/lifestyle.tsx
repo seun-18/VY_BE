@@ -711,7 +711,7 @@ const styles = StyleSheet.create({
   authorHandle: { color: VYBE_THEME.colors.textMuted, fontSize: 12 },
   mediaWrap: { position: 'relative', width: '100%', height: 320, backgroundColor: '#000' },
   mediaImg: { width: '100%', height: '100%' },
-  filterOverlay: { ...StyleSheet.absoluteFillObject },
+  filterOverlay: { ...StyleSheet.absoluteFill },
   heartBurst: {
     position: 'absolute',
     top: '36%',

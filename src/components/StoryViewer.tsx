@@ -226,7 +226,7 @@ const styles = StyleSheet.create({
     borderRadius: 12,
   },
   captionText: { color: '#E9EDEF', fontSize: 15, textAlign: 'center', fontWeight: '600' },
-  tapZones: { ...StyleSheet.absoluteFillObject, flexDirection: 'row' },
+  tapZones: { ...StyleSheet.absoluteFill, flexDirection: 'row' },
   tapHalf: { flex: 1 },
   replyBar: {
     flexDirection: 'row',

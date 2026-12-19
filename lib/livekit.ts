@@ -1,25 +1,89 @@
-import { useRef, useState } from 'react';
-import { Alert } from 'react-native';
-import { joinLiveKitRoom, LiveKitJoinResult } from '../../lib/livekit';
+import {
+  Room,
+  RoomEvent,
+  RemoteTrack,
+  LocalTrack,
+  RemoteParticipant,
+} from 'livekit-client';
+import { supabase } from './supabase';
 
-const lkRef = useRef<LiveKitJoinResult | null>(null);
-const [participantCount, setParticipantCount] = useState(0);
+export type LiveKitJoinOptions = {
+  canPublish?: boolean;
+  audio?: boolean;
+  video?: boolean;
+  onParticipantChange?: (count: number) => void;
+  onTrackSubscribed?: (track: RemoteTrack, participant: RemoteParticipant) => void;
+  onTrackUnsubscribed?: (track: RemoteTrack) => void;
+  onLocalTrackPublished?: (track: LocalTrack) => void;
+  onDisconnected?: () => void;
+};
 
-const connectRoom = async (roomId: string, asHost: boolean) => {
-  try {
-    lkRef.current = await joinLiveKitRoom(`vybe-live-${roomId}`, {
-      canPublish: asHost,
-      audio: asHost,
-      video: asHost,
-      onParticipantChange: setParticipantCount,
-      onDisconnected: () => setParticipantCount(0),
-    });
-  } catch (err: any) {
-    Alert.alert('LiveKit error', err?.message || 'Could not join room.');
+export type LiveKitJoinResult = {
+  room: Room;
+  leave: () => Promise<void>;
+};
+
+export async function joinLiveKitRoom(
+  roomName: string,
+  options: LiveKitJoinOptions = {}
+): Promise<LiveKitJoinResult> {
+  const {
+    canPublish = false,
+    audio = false,
+    video = false,
+    onParticipantChange,
+    onTrackSubscribed,
+    onTrackUnsubscribed,
+    onLocalTrackPublished,
+    onDisconnected,
+  } = options;
+
+  const { data, error } = await supabase.functions.invoke('livekit-token', {
+    body: { roomName, canPublish },
+  });
+
+  if (error || !data?.token || !data?.url) {
+    throw new Error(error?.message || 'Could not retrieve LiveKit room token.');
   }
-};
 
-const disconnectRoom = async () => {
-  await lkRef.current?.leave();
-  lkRef.current = null;
-};
+  const room = new Room({
+    adaptiveStream: true,
+    dynacast: true,
+  });
+
+  const emitCount = () => {
+    const total = room.remoteParticipants.size + 1;
+    onParticipantChange?.(total);
+  };
+
+  room
+    .on(RoomEvent.ParticipantConnected, emitCount)
+    .on(RoomEvent.ParticipantDisconnected, emitCount)
+    .on(RoomEvent.TrackSubscribed, (track, _pub, participant) => {
+      onTrackSubscribed?.(track, participant);
+    })
+    .on(RoomEvent.TrackUnsubscribed, (track) => {
+      onTrackUnsubscribed?.(track);
+    })
+    .on(RoomEvent.LocalTrackPublished, (pub) => {
+      if (pub.track) onLocalTrackPublished?.(pub.track);
+    })
+    .on(RoomEvent.Disconnected, () => {
+      onDisconnected?.();
+    });
+
+  await room.connect(data.url, data.token);
+  emitCount();
+
+  if (canPublish) {
+    if (audio) await room.localParticipant.setMicrophoneEnabled(true);
+    if (video) await room.localParticipant.setCameraEnabled(true);
+  }
+
+  return {
+    room,
+    leave: async () => {
+      await room.disconnect();
+    },
+  };
+}

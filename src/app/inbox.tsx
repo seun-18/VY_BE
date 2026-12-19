@@ -92,7 +92,7 @@ export default function InboxScreen() {
 
       <FlatList
         data={[]}
-        renderItem={null}
+        renderItem={() => null}
         refreshControl={
           <RefreshControl
             refreshing={refreshing}

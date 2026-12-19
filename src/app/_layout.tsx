@@ -28,7 +28,7 @@ export default function RootLayout() {
         options={{
           title: 'Vibes',
           tabBarIcon: ({ focused, color, size }) => (
-            <Ionicons name={focused ? 'flame' : 'flame-outline'} size={size} color={color} />
+            <Ionicons name={focused ? 'flame' : 'flame-outline'} size={size} color={color as string} />
           ),
         }}
       />
@@ -37,7 +37,7 @@ export default function RootLayout() {
         options={{
           title: 'Explore',
           tabBarIcon: ({ focused, color, size }) => (
-            <Ionicons name={focused ? 'compass' : 'compass-outline'} size={size} color={color} />
+            <Ionicons name={focused ? 'compass' : 'compass-outline'} size={size} color={color as string} />
           ),
         }}
       />
@@ -46,7 +46,7 @@ export default function RootLayout() {
         options={{
           title: 'Feed',
           tabBarIcon: ({ focused, color, size }) => (
-            <Ionicons name={focused ? 'albums' : 'albums-outline'} size={size} color={color} />
+            <Ionicons name={focused ? 'albums' : 'albums-outline'} size={size} color={color as string} />
           ),
         }}
       />
@@ -55,7 +55,7 @@ export default function RootLayout() {
         options={{
           title: 'Rooms',
           tabBarIcon: ({ focused, color, size }) => (
-            <Ionicons name={focused ? 'chatbubbles' : 'chatbubbles-outline'} size={size} color={color} />
+            <Ionicons name={focused ? 'chatbubbles' : 'chatbubbles-outline'} size={size} color={color as string} />
           ),
         }}
       />
@@ -64,7 +64,7 @@ export default function RootLayout() {
         options={{
           title: 'You',
           tabBarIcon: ({ focused, color, size }) => (
-            <Ionicons name={focused ? 'person-circle' : 'person-circle-outline'} size={size} color={color} />
+            <Ionicons name={focused ? 'person-circle' : 'person-circle-outline'} size={size} color={color as string} />
           ),
         }}
       />
@@ -83,6 +83,8 @@ export default function RootLayout() {
 <Tabs.Screen name="live" options={{ href: null }} />
 <Tabs.Screen name="chat/[id]" options={{ href: null, tabBarStyle: { display: 'none' } }} />
 <Tabs.Screen name="user/[id]" options={{ href: null, tabBarStyle: { display: 'none' } }} />
+<Tabs.Screen name="settings/notifications" options={{ href: null, tabBarStyle: { display: 'none' } }} />
+<Tabs.Screen name="admin/moderation" options={{ href: null, tabBarStyle: { display: 'none' } }} />
     </Tabs>
   );
 }

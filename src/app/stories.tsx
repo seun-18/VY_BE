@@ -299,7 +299,7 @@ export default function StoriesScreen() {
                 style={{ width: '100%', height: '100%', objectFit: 'cover' }}
               />
             ) : mediaUrl ? (
-              <Image source={{ uri: mediaUrl }} style={StyleSheet.absoluteFillObject} />
+              <Image source={{ uri: mediaUrl }} style={StyleSheet.absoluteFill} />
             ) : null}
 
             {overlayText ? (
